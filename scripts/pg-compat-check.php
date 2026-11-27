@@ -13,7 +13,8 @@ $problems = [];
 
 $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator("$root/app", FilesystemIterator::SKIP_DOTS));
 foreach ($it as $f) {
-    if ($f->getExtension() !== 'php' || str_ends_with($f->getPathname(), 'app/Support/Sql.php')) continue;
+    // Windows paths use backslashes, so compare the normalised path or Sql.php (the one file that may hold MySQL-only SQL) is flagged.
+    if ($f->getExtension() !== 'php' || str_ends_with(str_replace('\\', '/', $f->getPathname()), 'app/Support/Sql.php')) continue;
     $lines = file($f->getPathname());
     $hasRaw = (bool) preg_match($rawCall, implode('', $lines)); // a raw string can span lines, so judge by file
     foreach ($lines as $n => $line) {
