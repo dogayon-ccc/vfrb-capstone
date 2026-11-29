@@ -154,7 +154,10 @@ class OrderController extends Controller
     // Customers never receive money, payment or QC fields; payments are recorded by VFRB once received.
     public static function clientMoney($o)
     {
+        // The customer accepts or declines a quoted total, so that one figure is shown while a proposal is open or accepted; no other money field is.
+        $quoted = in_array($o->proposal_status ?? null, ['pending', 'accepted'], true) && ($o->agreed_total ?? null) !== null ? round((float) $o->agreed_total, 2) : null;
         unset($o->agreed_total, $o->discount_rate, $o->discount_pct, $o->down_payment_amount, $o->payment_method, $o->payment_terms, $o->qc_required, $o->qc_passed_at);
+        $o->proposal_total = $quoted;
 
         return $o;
     }
