@@ -45,6 +45,21 @@ class AIController extends Controller
                 ->exists();
     }
 
+    // Only VFRB-owned stock is ever offered to a customer; client-owned (subcontract) stock belongs to another account.
+    private function customerCatalogQuery()
+    {
+        return \App\Models\Material::query()
+            ->when(\App\Services\ClientMaterialService::ready(), fn ($q) => $q->where('ownership', 'vfrb'));
+    }
+
+    // Re-reads the order under a row lock and re-checks the lock rules, so a verdict or issue recorded a moment ago is never overwritten.
+    private function lockedUnderLock(int $orderId): bool
+    {
+        $order = Order::where('order_id', $orderId)->lockForUpdate()->first();
+
+        return ! $order || $this->materialsLocked($order);
+    }
+
     private function locked()
     {
         return response()->json(['message' => 'Materials for this order are locked.'], 409);
@@ -135,7 +150,10 @@ class AIController extends Controller
                 ],
             ] : [];
 
-            DB::transaction(function () use ($order, $result, $eligible, $prov) {
+            $raced = DB::transaction(function () use ($order, $result, $eligible, $prov) {
+                if ($this->lockedUnderLock((int) $order->order_id)) {
+                    return true;
+                }
                 MaterialRecommendation::where('order_id', $order->order_id)->delete();
                 foreach ($result['selections'] as $i => $sel) {
                     $mat = $eligible[$sel['material_id']];
@@ -155,7 +173,17 @@ class AIController extends Controller
                         'updated_at'    => now(),
                     ]);
                 }
+
+                return false;
             });
+
+            if ($raced) {
+                // Staff acted while the AI was answering: keep their rows, give the claim back.
+                $accepted = MaterialRecommendation::where('order_id', $order->order_id)->where('customer_accepted', 1)->exists();
+                $order->update(['ai_recommendation_status' => $accepted ? 'accepted' : 'ready']);
+
+                return $this->locked();
+            }
 
             $order->update(['ai_recommendation_status' => 'ready']);
             // Operational metrics only: no prompt, design, customer text or key.
@@ -188,7 +216,7 @@ class AIController extends Controller
     // GET /api/customer/materials-catalog — read-only, no stock/cost exposed
     public function customerMaterialsCatalog()
     {
-        $catalog = \App\Models\Material::select('material_id', 'material_name', 'category', 'unit')
+        $catalog = $this->customerCatalogQuery()->select('material_id', 'material_name', 'category', 'unit')
             ->orderBy('category')->orderBy('material_name')->get();
         return response()->json(['materials' => $catalog]);
     }
@@ -213,28 +241,40 @@ class AIController extends Controller
             return $this->locked();
         }
 
-        $catalog = \App\Models\Material::whereIn('material_id', $request->material_ids)->get()->keyBy('material_id');
+        $ids     = array_values(array_unique(array_map('intval', $request->material_ids)));
+        $catalog = $this->customerCatalogQuery()->whereIn('material_id', $ids)->get()->keyBy('material_id');
+        if ($catalog->count() !== count($ids)) {
+            return response()->json(['message' => 'Choose materials from the VFRB list only.'], 422);
+        }
 
-        MaterialRecommendation::where('order_id', $orderId)->delete();
-        foreach ($request->material_ids as $i => $matId) {
-            $mat = $catalog->get($matId);
-            if (!$mat) continue;
+        $raced = DB::transaction(function () use ($orderId, $ids, $catalog, $request) {
+            if ($this->lockedUnderLock((int) $orderId)) {
+                return true;
+            }
+            MaterialRecommendation::where('order_id', $orderId)->delete();
+            foreach ($ids as $i => $matId) {
+                $mat = $catalog->get($matId);
+                MaterialRecommendation::create([
+                    'order_id'          => $orderId,
+                    'material_name'     => $mat->material_name,
+                    'material_id'       => $mat->material_id,
+                    'category'          => $mat->category ?? 'Other',
+                    'unit'              => $mat->unit,
+                    'ai_note'           => MaterialRecommendation::CUSTOMER_PICK_NOTE,
+                    'display_order'     => $i,
+                    'status'            => 'accepted',
+                    'customer_accepted' => 1,
+                    'accepted_at'       => now(),
+                    'customer_note'     => $request->notes,
+                    'created_at'        => now(),
+                    'updated_at'        => now(),
+                ]);
+            }
 
-            MaterialRecommendation::create([
-                'order_id'              => $orderId,
-                'material_name'         => $mat->material_name,
-                'material_id'           => $mat->material_id,
-                'category'              => $mat->category ?? 'Other',
-                'unit'                  => $mat->unit,
-                'ai_note'               => MaterialRecommendation::CUSTOMER_PICK_NOTE,
-                'display_order'         => $i,
-                'status'                => 'accepted',
-                'customer_accepted'     => 1,
-                'accepted_at'           => now(),
-                'customer_note'         => $request->notes,
-                'created_at'            => now(),
-                'updated_at'            => now(),
-            ]);
+            return false;
+        });
+        if ($raced) {
+            return $this->locked();
         }
 
         $order->update([

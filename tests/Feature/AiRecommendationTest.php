@@ -324,6 +324,31 @@ class AiRecommendationTest extends TestCase
         $this->assertSame(0, $this->recRows()->count());
     }
 
+    public function test_client_owned_stock_is_never_listed_or_selectable_by_a_customer(): void
+    {
+        $client = DB::table('materials')->insertGetId([
+            'material_code' => 'CL-TEST-1', 'material_name' => 'Another Client Fabric', 'category' => 'Fabric', 'unit' => 'yard',
+            'quantity_in_stock' => 10, 'reorder_threshold' => 1, 'unit_cost' => 1, 'ownership' => 'client', 'created_at' => now(), 'updated_at' => now(),
+        ], 'material_id');
+        $this->actAs(5);
+
+        $names = collect($this->getJson('/api/customer/materials-catalog')->assertOk()->json('materials'))->pluck('material_name');
+        $this->assertFalse($names->contains('Another Client Fabric'));
+        $this->assertTrue($names->contains('Cotton-Poly Blend Fabric (Navy)'));
+
+        $this->postJson('/api/customer/orders/9/select-materials', ['material_ids' => [2, $client]])->assertStatus(422);
+        $this->assertSame(0, DB::table('material_recommendations')->where('order_id', 9)->where('material_id', $client)->count());
+    }
+
+    public function test_choosing_your_own_materials_replaces_the_list_once_and_ignores_repeated_ids(): void
+    {
+        $this->actAs(5);
+
+        $this->postJson('/api/customer/orders/9/select-materials', ['material_ids' => [2, 2, 4]])->assertOk();
+
+        $this->assertSame([2, 4], DB::table('material_recommendations')->where('order_id', 9)->orderBy('display_order')->pluck('material_id')->map(fn ($v) => (int) $v)->all());
+    }
+
     public function test_unauthenticated_request_is_401(): void
     {
         Http::fake();
