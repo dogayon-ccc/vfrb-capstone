@@ -17,6 +17,14 @@ class SetPairGateTest extends TestCase
 {
     use DatabaseTransactions;
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->assertTestDatabase();
+        // These tests expect no approved pairs; the delete is rolled back with the test.
+        DB::table('approved_set_pairs')->delete();
+    }
+
     private const BYTES = "\x89PNG\r\n\x1a\n0000";
 
     private function user(string $role): User

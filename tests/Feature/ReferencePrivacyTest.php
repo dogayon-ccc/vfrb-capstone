@@ -15,6 +15,14 @@ class ReferencePrivacyTest extends TestCase
 {
     use DatabaseTransactions;
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->assertTestDatabase();
+        // These tests expect no approved pairs; the delete is rolled back with the test.
+        DB::table('approved_set_pairs')->delete();
+    }
+
     private const PNG = "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89";
 
     private function user(string $role): User

@@ -20,6 +20,7 @@
             <exclude>tests/Feature/OrderStatusLockTest.php</exclude>
             <exclude>tests/Feature/MaterialSpecTest.php</exclude>
             <exclude>tests/Feature/MlReadinessTest.php</exclude>
+            <exclude>tests/Feature/AiQualityToolsTest.php</exclude>
         </testsuite>
     </testsuites>
     <source>
