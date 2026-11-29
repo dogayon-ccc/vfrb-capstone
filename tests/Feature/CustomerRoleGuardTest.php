@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\User;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Spatie\Permission\Models\Role;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
 // Regression coverage for the Sept 21 role-guard bug: a migration zip changed
@@ -15,6 +16,14 @@ use Tests\TestCase;
 class CustomerRoleGuardTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->assertTestDatabase();
+        $this->seedFixtureActors();
+    }
 
     private function makeUser(?string $role = null): User
     {

@@ -15,6 +15,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
 // Same fixture as SecurityGateTest (vfrb_db.sql in MySQL). Users: 1 manager, 5/6 customers.
@@ -22,12 +23,15 @@ use Tests\TestCase;
 class AiRecommendationTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
 
     private const FORBIDDEN_KEYS = ['estimated_range', 'total_estimated_range', 'actual_qty_issued', 'linked_by', 'linked_at', 'issued_at', 'yardage', 'quantity', 'cost'];
 
     protected function setUp(): void
     {
         parent::setUp();
+        $this->assertTestDatabase();
+        $this->seedFixtureActors();
         config(['services.gemini.key_1' => 'test-key', 'services.gemini.key_2' => null, 'services.gemini.key_3' => null]);
 
         // These tests use fabric VFRB buys for direct orders; the reclassification is master data and rolls back.

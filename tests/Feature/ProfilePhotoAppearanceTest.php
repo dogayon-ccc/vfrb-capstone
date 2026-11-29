@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Laravel\Sanctum\Sanctum;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
 // Profile photo and appearance. LOCAL database only (rolled back per test); the upload disk is faked, so nothing reaches Cloudinary.
@@ -18,10 +19,12 @@ use Tests\TestCase;
 class ProfilePhotoAppearanceTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
 
     protected function setUp(): void
     {
         parent::setUp();
+        $this->seedFixtureActors();
         $this->assertTestDatabase();
         Storage::fake(UploadDisk::name());
     }

@@ -6,6 +6,7 @@ use App\Models\User;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
 // Stage, delivery, invoice and uniform-set guards. Runs on a LOCAL database only (rolled back per test):
@@ -14,12 +15,14 @@ use Tests\TestCase;
 class OrderWorkflowIntegrityTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
 
     private const STAGES = ['pattern', 'segregation', 'cutting', 'sewing', 'qc', 'pressing', 'packing'];
 
     protected function setUp(): void
     {
         parent::setUp();
+        $this->seedFixtureActors();
         // Never write test rows to the hosted database.
         $this->assertTestDatabase();
     }

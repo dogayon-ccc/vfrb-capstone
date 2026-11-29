@@ -10,18 +10,21 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
 // HTTP cron endpoint (serverless stand-in for schedule:run). LOCAL database only (rolled back per test). Users: 1 = manager, 5 = customer.
 class AutomationCronTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
 
     private const SECRET = 'test-cron-secret';
 
     protected function setUp(): void
     {
         parent::setUp();
+        $this->seedFixtureActors();
         $this->assertTestDatabase();
         config(['services.cron.secret' => self::SECRET]);
     }

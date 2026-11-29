@@ -7,6 +7,7 @@ use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Facades\URL;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
 // Seed assumed: user 5 = customer. Every test runs inside a rolled-back transaction.
@@ -14,6 +15,14 @@ use Tests\TestCase;
 class AuthHardeningTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->assertTestDatabase();
+        $this->seedFixtureActors();
+    }
 
     public function test_token_is_rejected_after_sanctum_expiration(): void
     {

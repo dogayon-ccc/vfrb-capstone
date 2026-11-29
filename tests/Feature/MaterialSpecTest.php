@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Laravel\Sanctum\Sanctum;
 use App\Models\User;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
 // Same MySQL fixture as AiRecommendationTest (vfrb_db.sql): user 1 manager, user 5 customer, order 9 = user 5's sky-blue polo.
@@ -17,6 +18,14 @@ use Tests\TestCase;
 class MaterialSpecTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->assertTestDatabase();
+        $this->seedFixtureActors();
+    }
 
     private function actAs(int $id): void { Sanctum::actingAs(User::findOrFail($id), ['*']); }
 

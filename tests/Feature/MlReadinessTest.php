@@ -7,6 +7,7 @@ use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
 // vfrb:ml-readiness counts only labels vfrb:ai-eval would use. Fixture (vfrb_test): user 1 = manager, orders 8 and 9 = polo orders.
@@ -14,11 +15,13 @@ use Tests\TestCase;
 class MlReadinessTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
 
     protected function setUp(): void
     {
         parent::setUp();
         $this->assertTestDatabase();
+        $this->seedFixtureActors();
         DB::table('material_recommendations')->where(fn ($q) => $q->whereNotNull('staff_feedback')->orWhereIn('order_id', [8, 9]))->delete();
     }
 
@@ -58,6 +61,9 @@ class MlReadinessTest extends TestCase
 
     public function test_only_attributed_dated_accept_reject_staff_verdicts_count_as_labels(): void
     {
+        if (DB::connection()->getDriverName() !== 'mysql') {
+            $this->markTestSkipped('Needs SET FOREIGN_KEY_CHECKS to write a dangling staff_feedback_by; MySQL only.');
+        }
         $this->line(8, $this->mat(0), 'accept');                                            // genuine
         $this->line(8, $this->mat(1), 'maybe');                                             // invalid label
         $this->line(8, $this->mat(2), 'reject', null);                                      // unattributed

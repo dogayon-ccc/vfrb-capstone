@@ -9,6 +9,7 @@ use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
 use Laravel\Sanctum\Sanctum;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
 // Customer "order confirmed / cancelled" emails from every path that sends them. LOCAL database only (rolled back per test).
@@ -16,10 +17,12 @@ use Tests\TestCase;
 class OrderStatusEmailTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
 
     protected function setUp(): void
     {
         parent::setUp();
+        $this->seedFixtureActors();
         $this->assertTestDatabase();
         Notification::fake();
         $this->withoutDefer();

@@ -7,6 +7,7 @@ use App\Services\ProductionStageService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Spatie\Permission\Models\Role;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
 // Station, Administrator and Owner accounts may have no email; customers always need one. LOCAL database only.
@@ -14,12 +15,14 @@ use Tests\TestCase;
 class OptionalStaffEmailTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
 
     private const PASS = 'Station#2026x';
 
     protected function setUp(): void
     {
         parent::setUp();
+        $this->seedFixtureActors();
         $this->assertTestDatabase();
     }
 

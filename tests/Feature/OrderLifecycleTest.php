@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use Laravel\Sanctum\Sanctum;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
 // Same setup as SecurityGateTest: MySQL loaded from vfrb_db.sql, users 5/6 = customers, rollback per test.
@@ -19,6 +20,7 @@ use Tests\TestCase;
 class OrderLifecycleTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
 
     private function actAs(int $userId): void
     {
@@ -43,6 +45,7 @@ class OrderLifecycleTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        $this->seedFixtureActors();
         DB::table('approved_set_pairs')->insertOrIgnore(['top_garment' => 'Scrub Top', 'bottom_garment' => 'Scrub Pants', 'created_at' => now(), 'updated_at' => now()]);
     }
 

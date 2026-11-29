@@ -8,16 +8,19 @@ use App\Services\ProductionStageService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
 // Goods receipt, the colour hold on cutting, count reconciliation, and auto-RFQs that count stock on order. LOCAL database only.
 class PurchaseOrderWorkflowTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
 
     protected function setUp(): void
     {
         parent::setUp();
+        $this->seedFixtureActors();
         $this->assertTestDatabase();
         Sanctum::actingAs(User::findOrFail(1), ['*']);
     }

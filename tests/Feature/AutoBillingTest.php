@@ -6,18 +6,21 @@ use App\Models\User;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
 // Auto receipt on down payment, auto invoice on delivery. LOCAL database only (rolled back per test). Users: 1 = manager, 4 = staff, 5 = customer.
 class AutoBillingTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
 
     private const STAGES = ['pattern', 'segregation', 'cutting', 'sewing', 'qc', 'pressing', 'packing'];
 
     protected function setUp(): void
     {
         parent::setUp();
+        $this->seedFixtureActors();
         $this->assertTestDatabase();
         Sanctum::actingAs(User::findOrFail(1), ['*']);
     }

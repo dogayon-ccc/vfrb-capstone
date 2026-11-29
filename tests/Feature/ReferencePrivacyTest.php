@@ -8,16 +8,19 @@ use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Spatie\Permission\Models\Role;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
 // Reference uploads stay private; the held queue gives staff what they need to decide and nothing the customer must not see.
 class ReferencePrivacyTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
 
     protected function setUp(): void
     {
         parent::setUp();
+        $this->seedFixtureActors();
         $this->assertTestDatabase();
         // These tests expect no approved pairs; the delete is rolled back with the test.
         DB::table('approved_set_pairs')->delete();

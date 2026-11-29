@@ -9,6 +9,7 @@ use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use LogicException;
 use Spatie\Permission\Models\Role;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
 // Insert-only audit_logs. LOCAL database only (rolled back per test); needs the
@@ -17,12 +18,14 @@ use Tests\TestCase;
 class AuditLogTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
 
     private int $baseline;
 
     protected function setUp(): void
     {
         parent::setUp();
+        $this->seedFixtureActors();
         $this->assertTestDatabase();
         $this->baseline = (int) DB::table('audit_logs')->max('audit_id');
     }

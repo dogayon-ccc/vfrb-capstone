@@ -9,6 +9,7 @@ use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
 use Spatie\Permission\Models\Role;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
 // Automation gaps Q1 (pending-order reminders and flags, Reports 7-day alert), Q3 (dashboard Overdue count), Q4 (low stock at Cutting).
@@ -16,10 +17,12 @@ use Tests\TestCase;
 class AutomationGapsTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
 
     protected function setUp(): void
     {
         parent::setUp();
+        $this->seedFixtureActors();
         $this->assertTestDatabase();
         Sanctum::actingAs(User::findOrFail(1), ['*']);
     }

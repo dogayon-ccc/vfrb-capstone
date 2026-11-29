@@ -14,17 +14,20 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
 use Spatie\Permission\Models\Role;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
 class AiRecommendationFeedbackTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
 
     // Fixture (vfrb_test): order 9 = customer 5, pending, polo_shirt, sky blue; order 8 = an earlier completed polo order.
     protected function setUp(): void
     {
         parent::setUp();
         $this->assertTestDatabase();
+        $this->seedFixtureActors();
         config(['services.gemini.key_1' => 'test-key', 'services.gemini.key_2' => null, 'services.gemini.key_3' => null]);
 
         // These tests use fabric VFRB buys for direct orders; the reclassification is master data and rolls back.

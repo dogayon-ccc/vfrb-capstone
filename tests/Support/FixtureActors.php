@@ -2,6 +2,7 @@
 
 namespace Tests\Support;
 
+use Database\Seeders\CiMaterialsSeeder;
 use Illuminate\Support\Facades\DB;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
@@ -21,16 +22,18 @@ trait FixtureActors
             $this->fixtureUser($id, 'customer', ['client_type' => 'corporate', 'organization_name' => "Fixture Org {$id}"]);
         }
 
-        $this->fixtureOrder(1, 5, 'pending', 120);
-        $this->fixtureOrder(2, 6, 'pending', 100);
-        $this->fixtureOrder(8, 5, 'completed', 200);
-        $this->fixtureOrder(9, 5, 'pending', 100);
-        foreach ([[1, 'Cotton-Poly Blend Fabric (White)', 'Fabric', 'yard'], [2, 'Cotton-Poly Blend Fabric (Navy)', 'Fabric', 'yard'], [3, 'Twill Fabric (Khaki)', 'Fabric', 'yard'],
-            [4, 'Polyester Thread (White)', 'Thread', 'meter'], [5, 'Polyester Thread (Black)', 'Thread', 'meter']] as [$id, $name, $category, $unit]) {
+        $this->fixtureOrder(1, 5, 'pattern', 120);
+        $this->fixtureOrder(2, 6, 'pending', 100, 'Teal', 'Scrub Top');
+        $this->fixtureOrder(8, 5, 'completed', 200, '#4169E1');
+        $this->fixtureOrder(9, 5, 'pending', 100, '#87CEEB', 'Polo Shirt', ['garment' => 'Polo Shirt', 'garmentFamily' => 'polo_shirt', 'colors' => ['body' => '#2F6FDB']]);
+        foreach (CiMaterialsSeeder::ROWS as [$id, $code, $name, $category, $unit]) {
             DB::table('materials')->updateOrInsert(['material_id' => $id], [
-                'material_code' => sprintf('FX-%03d', $id), 'material_name' => $name, 'category' => $category, 'unit' => $unit,
+                'material_code' => $code, 'material_name' => $name, 'category' => $category, 'unit' => $unit,
                 'quantity_in_stock' => 500, 'reorder_threshold' => 50, 'unit_cost' => 100, 'ai_eligible' => 1, 'created_at' => now(), 'updated_at' => now(),
             ]);
+        }
+        if (DB::table('suppliers')->count() === 0) {
+            DB::table('suppliers')->insert(['supplier_name' => 'Fixture Supplier', 'created_at' => now(), 'updated_at' => now()]);
         }
         $this->moveSequencesPastFixtures();
         app(PermissionRegistrar::class)->forgetCachedPermissions();
@@ -42,7 +45,7 @@ trait FixtureActors
         if (DB::connection()->getDriverName() !== 'pgsql') {
             return;
         }
-        foreach (['users' => 'user_id', 'orders' => 'order_id', 'materials' => 'material_id'] as $table => $key) {
+        foreach (['users' => 'user_id', 'orders' => 'order_id', 'materials' => 'material_id', 'suppliers' => 'supplier_id'] as $table => $key) {
             $seq = DB::selectOne('select pg_get_serial_sequence(?, ?) as s', [$table, $key])->s;
             if ($seq === null) {
                 continue;
@@ -67,12 +70,12 @@ trait FixtureActors
         ]);
     }
 
-    private function fixtureOrder(int $id, int $userId, string $status, int $qty): void
+    private function fixtureOrder(int $id, int $userId, string $status, int $qty, string $color = 'Navy', string $garment = 'Polo Shirt', ?array $studio = null): void
     {
         DB::table('orders')->updateOrInsert(['order_id' => $id], [
-            'user_id' => $userId, 'garment_type' => 'Polo Shirt', 'color' => 'Navy', 'quantity_ordered' => $qty, 'status' => $status,
+            'user_id' => $userId, 'garment_type' => $garment, 'color' => $color, 'quantity_ordered' => $qty, 'status' => $status,
             'order_type' => 'direct', 'design_id' => null, 'proposal_status' => null, 'agreed_total' => null, 'promised_date' => null,
-            'down_payment_amount' => null, 'down_payment_received_at' => null, 'studio_config' => null,
+            'down_payment_amount' => null, 'down_payment_received_at' => null, 'studio_config' => $studio ? json_encode($studio) : null,
             'created_at' => now(), 'updated_at' => now(),
         ]);
     }

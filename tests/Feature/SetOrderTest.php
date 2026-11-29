@@ -8,18 +8,21 @@ use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Spatie\Permission\Models\Role;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
 // Complete-set rule at the order boundary: the server trusts only its own reference_validations row.
 class SetOrderTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
 
     private const BYTES = "\x89PNG\r\n\x1a\n0000";
 
     protected function setUp(): void
     {
         parent::setUp();
+        $this->seedFixtureActors();
         DB::table('approved_set_pairs')->insertOrIgnore(['top_garment' => 'Scrub Top', 'bottom_garment' => 'Scrub Pants', 'created_at' => now(), 'updated_at' => now()]);
     }
 

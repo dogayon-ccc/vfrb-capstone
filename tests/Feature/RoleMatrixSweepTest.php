@@ -9,6 +9,7 @@ use Illuminate\Routing\Route as LaravelRoute;
 use Illuminate\Support\Facades\Route;
 use Laravel\Sanctum\Sanctum;
 use Spatie\Permission\Models\Role;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
 // Role matrix over every /api/admin route, so a route added later cannot silently skip its guard:
@@ -19,6 +20,14 @@ use Tests\TestCase;
 class RoleMatrixSweepTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->assertTestDatabase();
+        $this->seedFixtureActors();
+    }
 
     private const PUBLIC = ['POST api/admin/login'];
 

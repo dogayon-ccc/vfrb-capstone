@@ -6,16 +6,20 @@ use App\Models\User;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
 // Fixture orders (vfrb_db.sql): 9 = pending, 1 = pattern, 8 = completed. User 1 = manager.
 class OrderStatusLockTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
 
     protected function setUp(): void
     {
         parent::setUp();
+        $this->assertTestDatabase();
+        $this->seedFixtureActors();
         Sanctum::actingAs(User::findOrFail(1), ['*']);
     }
 
@@ -29,7 +33,7 @@ class OrderStatusLockTest extends TestCase
         return DB::table('orders')->insertGetId([
             'user_id' => 5, 'garment_type' => 'T-Shirt', 'quantity_ordered' => 100, 'status' => 'cancelled',
             'created_at' => now(), 'updated_at' => now(),
-        ]);
+        ], 'order_id');
     }
 
     public function test_pending_order_can_be_confirmed_and_the_customer_is_notified(): void

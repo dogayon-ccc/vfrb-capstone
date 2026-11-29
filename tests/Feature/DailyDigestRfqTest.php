@@ -5,16 +5,19 @@ namespace Tests\Feature;
 use App\Models\Material;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
 // Digest auto-RFQs. LOCAL database only (rolled back per test).
 class DailyDigestRfqTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
 
     protected function setUp(): void
     {
         parent::setUp();
+        $this->seedFixtureActors();
         $this->assertTestDatabase();
     }
 

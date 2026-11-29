@@ -5,12 +5,21 @@ namespace Tests\Feature;
 use App\Models\User;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Spatie\Permission\Models\Role;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
 // GET /api/customer/upload-rules is what the Studio and Order Wizard pickers read, so it must match the validator.
 class UploadRulesTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->assertTestDatabase();
+        $this->seedFixtureActors();
+    }
 
     public function test_customer_gets_reference_types_and_5_mb(): void
     {

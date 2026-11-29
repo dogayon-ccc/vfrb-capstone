@@ -7,6 +7,7 @@ use App\Models\User;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
 // Calls every customer GET route as customer 5 and fails if a money, payment, QC or formula key appears anywhere in the JSON.
@@ -14,6 +15,14 @@ use Tests\TestCase;
 class CustomerPayloadSweepTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->assertTestDatabase();
+        $this->seedFixtureActors();
+    }
 
     private const EXTRA_FORBIDDEN = [
         'discount_pct', 'payment_terms', 'qc_required', 'qc_passed_at',

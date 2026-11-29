@@ -6,6 +6,7 @@ use App\Models\User;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
 // Stock-out / wastage guard. LOCAL database only (rolled back per test); the material is created inside the transaction.
@@ -13,12 +14,14 @@ use Tests\TestCase;
 class InventoryStockOutTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
 
     private int $materialId;
 
     protected function setUp(): void
     {
         parent::setUp();
+        $this->seedFixtureActors();
         $this->assertTestDatabase();
         Sanctum::actingAs(User::findOrFail(1), ['*']);
 

@@ -13,17 +13,20 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use Laravel\Sanctum\Sanctum;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
 class AiQualityToolsTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
 
     // Fixture (vfrb_test): user 1 = manager, 5 = customer; order 8 = completed royal-blue polo, order 9 = pending sky-blue polo.
     protected function setUp(): void
     {
         parent::setUp();
         $this->assertTestDatabase();
+        $this->seedFixtureActors();
         config(['services.gemini.key_1' => 'test-key', 'services.gemini.key_2' => null, 'services.gemini.key_3' => null]);
         if (Schema::hasColumn('materials', 'ownership')) {
             DB::table('materials')->where('category', 'Fabric')->update(['ownership' => 'vfrb']);

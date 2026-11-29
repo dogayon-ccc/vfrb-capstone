@@ -10,16 +10,19 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Spatie\Permission\Models\Role;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
 // No new order without a validated, approved top+bottom set; the pair list is the only source of compatibility.
 class SetPairGateTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
 
     protected function setUp(): void
     {
         parent::setUp();
+        $this->seedFixtureActors();
         $this->assertTestDatabase();
         // These tests expect no approved pairs; the delete is rolled back with the test.
         DB::table('approved_set_pairs')->delete();
