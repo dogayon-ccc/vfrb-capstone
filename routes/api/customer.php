@@ -13,6 +13,7 @@ use App\Http\Controllers\Api\MessageController;
 use App\Http\Controllers\Api\NotificationController;
 use App\Http\Controllers\Api\NotificationPreferenceController;
 use App\Http\Controllers\Api\OrderController;
+use App\Http\Controllers\Api\OrderProposalController;
 use App\Http\Controllers\Api\OrderDraftController;
 use App\Http\Controllers\Api\ShippingAddressController;
 use App\Http\Controllers\Api\UploadRulesController;
@@ -43,9 +44,9 @@ Route::middleware(['auth:sanctum', 'role:customer', 'auth.throttle:customer,60']
     Route::get('/orders/{id}', [OrderController::class, 'customerShow']);
     Route::get('/orders/{id}/spec-sheet', [OrderController::class, 'customerSpecSheet']);
     // Proposal replies: accept confirms the order; decline needs a reason; message goes to the order thread.
-    Route::post('/orders/{id}/accept', [OrderController::class, 'customerAcceptProposal']);
-    Route::post('/orders/{id}/decline', [OrderController::class, 'customerDeclineProposal']);
-    Route::post('/orders/{id}/message', [OrderController::class, 'customerProposalMessage']);
+    Route::post('/orders/{id}/accept', [OrderProposalController::class, 'customerAcceptProposal']);
+    Route::post('/orders/{id}/decline', [OrderProposalController::class, 'customerDeclineProposal']);
+    Route::post('/orders/{id}/message', [OrderProposalController::class, 'customerProposalMessage']);
 
     // ── AI Material Recommendation ───────────────────────────────
     // AIMaterials.jsx: POST /api/customer/ai/recommend-materials  { order_id: selId }

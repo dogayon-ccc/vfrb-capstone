@@ -12,6 +12,7 @@ use App\Http\Controllers\Api\SetPairController;
 use App\Http\Controllers\Api\DesignController;
 use App\Http\Controllers\Api\FeedbackController;
 use App\Http\Controllers\Api\OrderController;
+use App\Http\Controllers\Api\OrderProposalController;
 use App\Http\Controllers\Api\OutputLogController;
 use App\Http\Controllers\Api\PhysicalCountController;
 use App\Http\Controllers\Api\ProductionController;
@@ -43,9 +44,9 @@ Route::middleware(['auth:sanctum', 'role:manager,owner', 'owner.readonly', 'auth
     Route::get('/orders/{id}/spec-sheet', [OrderController::class, 'adminSpecSheet']);
 
     // ── Order proposal + down payment (Oct 17 2026): manager sets date, total and down payment ──
-    Route::get('/orders/{id}/suggested-date', [OrderController::class, 'suggestedDate']);
-    Route::post('/orders/{id}/propose', [OrderController::class, 'propose']);
-    Route::post('/orders/{id}/down-payment', [OrderController::class, 'recordDownPayment']);
+    Route::get('/orders/{id}/suggested-date', [OrderProposalController::class, 'suggestedDate']);
+    Route::post('/orders/{id}/propose', [OrderProposalController::class, 'propose']);
+    Route::post('/orders/{id}/down-payment', [OrderProposalController::class, 'recordDownPayment']);
 
     // ── Billing actions (Oct 14 2026): amounts come only from orders.agreed_total and recorded payments ──
     Route::post('/orders/{id}/invoice', [BillingController::class, 'issue']);
