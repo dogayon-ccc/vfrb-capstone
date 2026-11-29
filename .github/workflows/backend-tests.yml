@@ -36,7 +36,7 @@ jobs:
       DB_PASSWORD: vfrb
       PGPASSWORD: vfrb
       APP_ENV: testing
-      FIXTURE_DEPENDENT: AiRecommendationTest|AiRecommendationFeedbackTest|SecurityGateTest|OrderStatusLockTest|MaterialSpecTest|MlReadinessTest
+      FIXTURE_DEPENDENT: AiRecommendationTest|AiRecommendationFeedbackTest|OrderStatusLockTest|MaterialSpecTest|MlReadinessTest
     steps:
       - uses: actions/checkout@v4
 

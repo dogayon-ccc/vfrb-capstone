@@ -7,15 +7,23 @@ use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
+use Tests\Support\FixtureActors;
 use Tests\TestCase;
 
-// Run against a MySQL database loaded from vfrb_db.sql (NOT RefreshDatabase — the schema is not migration-built).
-// Seed assumed: users 1=manager, 4=retired staff, 5/6=customers; order 1 -> user 5, order 2 -> user 6.
+// Accounts 1 (manager), 4 (station staff), 5 and 6 (customers) and orders 1 and 2 come from FixtureActors.
 // Every test runs inside a rolled-back transaction.
 //   php artisan test --filter SecurityGateTest
 class SecurityGateTest extends TestCase
 {
     use DatabaseTransactions;
+    use FixtureActors;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->assertTestDatabase();
+        $this->seedFixtureActors();
+    }
 
     private function actAs(int $userId): void
     {
@@ -30,7 +38,7 @@ class SecurityGateTest extends TestCase
             'garment_type' => 'Polo Shirt',
             'created_at' => now(),
             'updated_at' => now(),
-        ]);
+        ], 'design_id');
         // Ownership is orders.design_id (what archiveCompletedDesign sets), not designs.source_order_id.
         DB::table('orders')->where('order_id', $sourceOrderId)->update(['design_id' => $id]);
 

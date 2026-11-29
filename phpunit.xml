@@ -16,7 +16,6 @@
             <directory>tests/Feature</directory>
             <exclude>tests/Feature/AiRecommendationTest.php</exclude>
             <exclude>tests/Feature/AiRecommendationFeedbackTest.php</exclude>
-            <exclude>tests/Feature/SecurityGateTest.php</exclude>
             <exclude>tests/Feature/OrderStatusLockTest.php</exclude>
             <exclude>tests/Feature/MaterialSpecTest.php</exclude>
             <exclude>tests/Feature/MlReadinessTest.php</exclude>
