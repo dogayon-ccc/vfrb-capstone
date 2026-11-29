@@ -25,6 +25,9 @@ class MaterialSpecTest extends TestCase
         parent::setUp();
         $this->assertTestDatabase();
         $this->seedFixtureActors();
+        // A local database may already hold real spec data; these tests assert from a blank slate (rolled back with the transaction).
+        DB::table('material_spec_requirements')->delete();
+        DB::table('materials')->update(['gsm' => null, 'usable_width_cm' => null, 'stretch_pct' => null, 'fiber_composition' => null, 'spec_verified_at' => null]);
     }
 
     private function actAs(int $id): void { Sanctum::actingAs(User::findOrFail($id), ['*']); }
