@@ -17,7 +17,7 @@ use Illuminate\Support\Facades\File;
  */
 class VfrbAiReviewRun extends Command
 {
-    protected $signature = 'vfrb:ai-review-run {--orders= : Comma-separated order ids} {--latest=20 : Otherwise the newest orders with a Studio design} {--sleep=4 : Seconds between Gemini calls}';
+    protected $signature = 'vfrb:ai-review-run {--orders= : Comma-separated order ids} {--latest=20 : Otherwise the newest orders with a Studio design} {--retry=2 : Extra attempts for an order Gemini did not answer} {--keep-fallback : Also put catalog-fallback lines in the rating sheet} {--sleep=4 : Seconds between Gemini calls}';
     protected $description = 'Run the material recommender on test orders and write a rating sheet for staff review (no DB writes)';
 
     public function handle(MaterialRecommender $recommender): int
@@ -41,6 +41,11 @@ class VfrbAiReviewRun extends Command
             $ctx = $recommender->context($order, $eligible, $profile);
 
             $res = $recommender->ask($ctx, $eligible);   // never throws; provider failure comes back empty
+            for ($try = 0; !$res['selections'] && $try < max(0, (int) $this->option('retry')); $try++) {
+                $this->warn("#{$order->order_id} no AI answer, waiting then retrying (" . ($try + 1) . ')');
+                sleep(max(10, $sleep * 2));
+                $res = $recommender->ask($ctx, $eligible);
+            }
             $source = 'ai';
             $dropped = $res['dropped'];
             $answered = $res['model'] ?? null;
@@ -49,7 +54,7 @@ class VfrbAiReviewRun extends Command
             $runs[] = $rec + ['source' => $source, 'eligible' => count($eligible), 'ai_empty' => (bool) ($res['empty'] ?? false),
                               'dropped' => $dropped, 'picked' => array_column($res['selections'], 'material_id'),
                               'answered_by' => $source === 'ai' ? $answered : null, 'spec_swapped' => $swapped];
-            foreach ($res['selections'] as $s) {
+            foreach ($source === 'ai' || $this->option('keep-fallback') ? $res['selections'] : [] as $s) {
                 $m = $eligible[$s['material_id']];
                 $sheet[] = [$stamp, $order->order_id, $rec['garment'], $source, $m['material_code'], $m['material_name'], $m['category'], $s['reason'], '', '', ''];
             }
