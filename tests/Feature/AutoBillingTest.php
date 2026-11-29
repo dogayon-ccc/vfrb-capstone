@@ -61,6 +61,27 @@ class AutoBillingTest extends TestCase
         $this->assertSame(40000.0, (float) DB::table('sales_transactions')->where('order_id', $id)->value('amount_paid'));
     }
 
+    public function test_down_payment_waits_for_the_customer_to_accept_the_proposal(): void
+    {
+        $id = $this->order('pending', ['proposal_status' => 'pending']);
+
+        $this->postJson("/api/admin/orders/{$id}/down-payment", ['down_payment_amount' => 40000])->assertStatus(422);
+
+        $this->assertNull(DB::table('orders')->where('order_id', $id)->value('down_payment_received_at'));
+        $this->assertSame(0, DB::table('payment_receipts')->where('order_id', $id)->count());
+    }
+
+    public function test_a_second_down_payment_for_the_same_order_changes_nothing(): void
+    {
+        $id = $this->order('confirmed');
+        $this->postJson("/api/admin/orders/{$id}/down-payment", ['down_payment_amount' => 40000])->assertOk();
+
+        $this->postJson("/api/admin/orders/{$id}/down-payment", ['down_payment_amount' => 50000])->assertStatus(422);
+
+        $this->assertSame(40000.0, (float) DB::table('orders')->where('order_id', $id)->value('down_payment_amount'));
+        $this->assertSame(1, DB::table('payment_receipts')->where('order_id', $id)->count());
+    }
+
     public function test_down_payment_without_a_method_defaults_to_bank_transfer(): void
     {
         $id = $this->order('confirmed');

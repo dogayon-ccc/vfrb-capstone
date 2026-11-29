@@ -919,6 +919,9 @@ class OrderController extends Controller
         if (! empty($order->down_payment_received_at)) {
             return response()->json(['message' => "The down payment for order #{$id} was already recorded."], 422);
         }
+        if ($order->status === 'pending') {
+            return response()->json(['message' => "Order #{$id} is still pending; record the down payment after the customer accepts the proposal."], 422);
+        }
 
         // Direct/bulk orders: at least 80% down, 20% on delivery. Subcontract orders
         // have no down payment: they are invoiced per delivery and paid after delivery.
@@ -937,7 +940,12 @@ class OrderController extends Controller
             return response()->json(['message' => $err, 'errors' => ['down_payment_amount' => [$err]]], 422);
         }
 
-        DB::transaction(function () use ($request, $id, $amount) {
+        $already = DB::transaction(function () use ($request, $id, $amount) {
+            // Re-read under a lock so two simultaneous submits record one payment, one audit row and one receipt.
+            $fresh = DB::table('orders')->where('order_id', $id)->lockForUpdate()->first();
+            if (! $fresh || ! empty($fresh->down_payment_received_at)) {
+                return true;
+            }
             DB::table('orders')->where('order_id', $id)->update([
                 'down_payment_amount' => $request->input('down_payment_amount'),
                 'down_payment_received_at' => now(),
@@ -950,7 +958,12 @@ class OrderController extends Controller
                 app(BillingService::class)->recordPayment($id, $amount, $request->input('payment_method', 'bank_transfer'), 'down_payment',
                     null, 'Down payment', null, (int) $request->user()->user_id, $request->input('reference_no'));
             }
+
+            return false;
         });
+        if ($already) {
+            return response()->json(['message' => "The down payment for order #{$id} was already recorded."], 422);
+        }
         $this->notifyCustomer($order->user_id, $id, "VFRB received your down payment for order #{$id}.");
         (new ProductionStageService)->startProduction($id);
 
