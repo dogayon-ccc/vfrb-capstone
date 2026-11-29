@@ -193,4 +193,21 @@ class GeminiClientTest extends TestCase
         $this->assertNull($client->call('hi'));
         $this->assertNull($client->lastModel);
     }
+
+    public function test_a_model_that_refuses_the_thinking_level_is_retried_one_level_lower(): void
+    {
+        $this->keys();
+        Http::fake(['*' => Http::sequence()->push(['error' => ['message' => 'Thinking level MINIMAL is not supported for this model.']], 400)->push(['candidates' => [['content' => ['parts' => [['text' => 'fine']]]]]], 200)]);
+
+        $this->assertSame('fine', (new GeminiClient())->call('hi', 100));
+
+        $levels = [];
+        Http::assertSentCount(2);
+        Http::assertSent(function (Request $r) use (&$levels) { $levels[] = $r->data()['generationConfig']['thinkingConfig']['thinkingLevel'] ?? 'none'; return true; });
+        $this->assertSame(['minimal', 'low'], $levels);
+
+        $p = new \ReflectionProperty(GeminiClient::class, 'level');
+        $p->setAccessible(true);
+        $p->setValue(null, null);
+    }
 }

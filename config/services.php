@@ -52,6 +52,7 @@ return [
         'key_3'     => env('GEMINI_KEY_3'),
         'key_count' => env('GEMINI_KEY_COUNT', 1),
         'model'     => env('GEMINI_MODEL', 'gemini-3.8-flash'),
+        'thinking_level' => env('GEMINI_THINKING_LEVEL', 'minimal'), // a model that refuses it is retried one level lower, then without
         'fallback_model' => env('GEMINI_FALLBACK_MODEL', 'gemini-3.6-flash'), // used once if the primary model call fails
         'timeout'   => env('GEMINI_TIMEOUT', 30),   // seconds per request
         'retries'   => env('GEMINI_RETRIES', 1),    // same-key retries on 503/504 or a dropped connection (0-2)
