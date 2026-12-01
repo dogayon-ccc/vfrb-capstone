@@ -36,10 +36,21 @@ class SafeRemoteImageTest extends TestCase
         ];
     }
 
-    public function test_accepts_small_inline_png(): void
+    private const PNG_1X1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+
+    public function test_accepts_a_real_inline_png(): void
     {
-        $png = 'data:image/png;base64,iVBORw0KGgo=';
+        $png = 'data:image/png;base64,'.self::PNG_1X1;
         $this->assertSame($png, SafeRemoteImage::dataUrl($png));
+    }
+
+    public function test_the_bytes_decide_not_the_declared_type(): void
+    {
+        $html = base64_encode('<html><script>alert(1)</script></html>');
+        $this->assertNull(SafeRemoteImage::dataUrl("data:image/png;base64,{$html}"), 'html declared as png');
+        $this->assertNull(SafeRemoteImage::dataUrl('data:image/png;base64,'.base64_encode('<svg xmlns="http://www.w3.org/2000/svg"/>')), 'svg declared as png');
+        $this->assertNull(SafeRemoteImage::dataUrl('data:image/png;base64,iVBORw0KGgo='), 'a bare png signature is not an image');
+        $this->assertStringStartsWith('data:image/png;base64,', (string) SafeRemoteImage::dataUrl('data:image/jpeg;base64,'.self::PNG_1X1), 'a png declared as jpeg is labelled by what it is');
     }
 
     public function test_null_and_empty_return_null(): void

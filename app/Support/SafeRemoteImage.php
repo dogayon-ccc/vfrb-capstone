@@ -29,7 +29,13 @@ final class SafeRemoteImage
             return null;
         }
 
-        return strlen($m[2]) <= (int) (self::MAX_BYTES * 4 / 3) ? $src : null;
+        if (strlen($m[2]) > (int) (self::MAX_BYTES * 4 / 3)) {
+            return null;
+        }
+        $bytes = base64_decode(preg_replace('/\s+/', '', $m[2]), true);
+        $mime  = $bytes === false ? null : self::sniff($bytes);
+
+        return $mime ? "data:{$mime};base64,".base64_encode($bytes) : null;
     }
 
     private static function remote(string $src): ?string
@@ -50,6 +56,12 @@ final class SafeRemoteImage
         try {
             $res = Http::timeout(8)->connectTimeout(3)->withoutRedirecting()->withOptions([
                 'curl' => [CURLOPT_RESOLVE => ["{$host}:443:{$ip}"]],
+                // A chunked reply has no Content-Length, so stop the transfer itself once it passes the cap.
+                'progress' => function ($total, $downloaded) {
+                    if ($downloaded > self::MAX_BYTES) {
+                        throw new \RuntimeException('too large');
+                    }
+                },
                 'on_headers' => function ($r) {
                     if ((int) $r->getHeaderLine('Content-Length') > self::MAX_BYTES) {
                         throw new \RuntimeException('too large');
@@ -60,11 +72,20 @@ final class SafeRemoteImage
             if (! $res->successful() || ! in_array($type, self::TYPES, true) || strlen($res->body()) > self::MAX_BYTES) {
                 return null;
             }
+            // The header is the sender's claim; the bytes decide.
+            $mime = self::sniff($res->body());
 
-            return "data:{$type};base64,".base64_encode($res->body());
+            return $mime ? "data:{$mime};base64,".base64_encode($res->body()) : null;
         } catch (\Throwable) {
             return null;
         }
+    }
+
+    private static function sniff(string $bytes): ?string
+    {
+        $mime = @getimagesizefromstring($bytes)['mime'] ?? null;
+
+        return in_array($mime, self::TYPES, true) ? $mime : null;
     }
 
     private static function allowedHosts(): array
