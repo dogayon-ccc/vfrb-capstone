@@ -306,6 +306,27 @@ class AIController extends Controller
     // Accept recommendation → notify staff
     // POST /api/customer/orders/{id}/accept-materials
     // =========================================================================
+    // Nothing was pending, so say what the order's list actually is instead of echoing the answer the customer just tried to give.
+    private function alreadyAnswered(int $orderId, string $wanted)
+    {
+        $statuses = MaterialRecommendation::where('order_id', $orderId)->pluck('status')->unique()->values()->all();
+        if (!$statuses) {
+            return response()->json(['message' => 'There is no material recommendation for this order yet.'], 422);
+        }
+        if ($statuses === [$wanted]) {
+            return $wanted === 'accepted'
+                ? response()->json(['message' => 'Materials were already accepted.', 'materials_accepted' => true, 'already_accepted' => true])
+                : response()->json(['message' => 'Materials were already declined.', 'materials_accepted' => false, 'already_rejected' => true]);
+        }
+        $accepted = in_array('accepted', $statuses, true);
+
+        return response()->json([
+            'message'            => 'These materials were already ' . ($accepted ? 'accepted' : 'declined') . '. Ask VFRB if you need to change them.',
+            'materials_accepted' => $accepted,
+            ($accepted ? 'already_accepted' : 'already_rejected') => true,
+        ], 409);
+    }
+
     public function acceptRecommendation(Request $request, $orderId)
     {
         $request->validate(['notes' => 'nullable|string|max:1000']);
@@ -338,15 +359,8 @@ class AIController extends Controller
             ]);
 
         if ($updated === 0) {
-            // Already accepted (or never had a pending recommendation) —
-            // nothing changed, so nothing to notify. Not an error: the
-            // customer's intent ("accept these materials") is already
-            // satisfied, so we return success without re-firing side effects.
-            return response()->json([
-                'message'            => 'Materials were already accepted.',
-                'materials_accepted' => true,
-                'already_accepted'   => true,
-            ]);
+            // A repeat of the same answer is a harmless success; a different earlier answer or no list at all is reported as such.
+            return $this->alreadyAnswered((int) $orderId, 'accepted');
         }
 
         $order->update([
@@ -418,10 +432,7 @@ class AIController extends Controller
             ]);
 
         if ($updated === 0) {
-            return response()->json([
-                'message'          => 'Materials were already declined.',
-                'already_rejected' => true,
-            ]);
+            return $this->alreadyAnswered((int) $orderId, 'rejected');
         }
 
         $order->update([
