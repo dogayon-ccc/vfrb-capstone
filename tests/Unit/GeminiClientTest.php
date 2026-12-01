@@ -12,7 +12,13 @@ class GeminiClientTest extends TestCase
 {
     private function keys(?string $k1 = 'key-one', ?string $k2 = null, ?string $k3 = null): void
     {
-        config(['services.gemini.key_1' => $k1, 'services.gemini.key_2' => $k2, 'services.gemini.key_3' => $k3, 'services.gemini.model' => 'gemini-3.6-flash']);
+        // Everything these tests count or compare is pinned, so a developer's own GEMINI_* values in .env cannot change the result.
+        config(['services.gemini.key_1' => $k1, 'services.gemini.key_2' => $k2, 'services.gemini.key_3' => $k3, 'services.gemini.model' => 'gemini-3.6-flash',
+            'services.gemini.fallback_model' => '', 'services.gemini.thinking_level' => 'minimal', 'services.gemini.timeout' => 30,
+            'services.gemini.retries' => 1, 'services.gemini.budget' => 75]);
+        $level = new \ReflectionProperty(GeminiClient::class, 'level');
+        $level->setAccessible(true);
+        $level->setValue(null, null);
     }
 
     private function ok(array $parts): \GuzzleHttp\Promise\PromiseInterface
