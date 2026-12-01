@@ -51,4 +51,18 @@ class MarkPaidIdempotencyTest extends TestCase
         $this->assertSame(1, DB::table('payment_receipts')->where('order_id', $first->order_id)->count());
         $this->assertSame(50000.0, (float) DB::table('sales_transactions')->where('order_id', $first->order_id)->value('amount_paid'));
     }
+
+    public function test_a_stale_issued_invoice_cannot_be_voided_after_it_was_paid(): void
+    {
+        $first = $this->issuedInvoice();
+        $stale = Invoice::findOrFail($first->invoice_id);
+        $billing = app(BillingService::class);
+
+        $billing->markPaid($first, 1, 'cash', null, null);
+        $result = $billing->void($stale);
+
+        $this->assertSame(409, $result['error'][1] ?? null);
+        $this->assertSame('paid', DB::table('invoices')->where('invoice_id', $first->invoice_id)->value('status'));
+        $this->assertSame(1, DB::table('payment_receipts')->where('order_id', $first->order_id)->whereNotNull('invoice_id')->count());
+    }
 }

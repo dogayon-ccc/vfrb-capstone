@@ -479,6 +479,9 @@ class InventoryController extends Controller
         // adjustments on the same material could silently lose one.
         $newStock = DB::transaction(function () use ($id, $delta, $type, $reason) {
             $locked = DB::table('materials')->where('material_id', $id)->lockForUpdate()->first();
+            if (! $locked) {
+                return ['gone' => true];
+            }
             // A removal larger than the stock is refused (nothing written), so the log always reconciles with the stock.
             if ($locked->quantity_in_stock + $delta < 0) {
                 return ['short' => (float) $locked->quantity_in_stock];
@@ -504,6 +507,9 @@ class InventoryController extends Controller
             return $stock;
         });
 
+        if (is_array($newStock) && isset($newStock['gone'])) {
+            return response()->json(['message' => 'Material not found.'], 404);
+        }
         if (is_array($newStock)) {
             $fmt = fn ($n) => rtrim(rtrim(number_format((float) $n, 2, '.', ''), '0'), '.');
             return response()->json([

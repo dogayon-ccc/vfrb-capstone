@@ -280,16 +280,24 @@ class BillingService
 
     public function void(Invoice $invoice): array
     {
-        if ($invoice->status === 'void') {
-            return ['error' => ['Invoice is already void.', 409]];
-        }
-        if ($invoice->status === 'paid') {
-            return ['error' => ['A paid invoice cannot be voided.', 409]];
-        }
-        $invoice->update(['status' => 'void', 'voided_at' => now()]);
-        PaymentReceipt::where('invoice_id', $invoice->invoice_id)->update(['invoice_id' => null]);
+        // Same lock order as markPaid(): order row, then invoice. A void racing a payment cannot both win.
+        return DB::transaction(function () use ($invoice) {
+            DB::table('orders')->where('order_id', $invoice->order_id)->lockForUpdate()->value('order_id');
+            $invoice = Invoice::where('invoice_id', $invoice->invoice_id)->lockForUpdate()->first();
+            if (! $invoice) {
+                return ['error' => ['Invoice not found.', 404]];
+            }
+            if ($invoice->status === 'void') {
+                return ['error' => ['Invoice is already void.', 409]];
+            }
+            if ($invoice->status === 'paid') {
+                return ['error' => ['A paid invoice cannot be voided.', 409]];
+            }
+            $invoice->update(['status' => 'void', 'voided_at' => now()]);
+            PaymentReceipt::where('invoice_id', $invoice->invoice_id)->update(['invoice_id' => null]);
 
-        return ['invoice' => $invoice->fresh()];
+            return ['invoice' => $invoice->fresh()];
+        });
     }
 
     /** Delivery starts when Packing completes and its delivery record is created. */

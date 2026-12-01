@@ -100,27 +100,30 @@ class DeliveryController extends Controller
             'notes' => 'nullable|string|max:1000',
         ]);
 
-        // Prevent duplicate delivery record per order
-        $exists = DB::table('delivery_tracking')
-            ->where('order_id', $request->input('order_id'))
-            ->exists();
-        if ($exists) {
+        // delivery_tracking has no unique order_id, so the order row is locked and the check repeated under the lock.
+        $id = DB::transaction(function () use ($request) {
+            DB::table('orders')->where('order_id', $request->input('order_id'))->lockForUpdate()->value('order_id');
+            if (DB::table('delivery_tracking')->where('order_id', $request->input('order_id'))->exists()) {
+                return null;
+            }
+
+            return DB::table('delivery_tracking')->insertGetId([
+                'order_id' => $request->input('order_id'),
+                'delivery_method' => $request->input('delivery_method'),
+                'delivery_status' => 'preparing',   // always starts at preparing
+                'courier_name' => $request->input('courier_name'),
+                'tracking_number' => $request->input('tracking_number'),
+                'delivery_address' => $request->input('delivery_address'),
+                'estimated_delivery_date' => $request->input('estimated_delivery_date'),
+                'updated_by' => Auth::id(),
+                'notes' => $request->input('notes'),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ], 'tracking_id');
+        });
+        if ($id === null) {
             return response()->json(['message' => 'Delivery record already exists for this order.'], 409);
         }
-
-        $id = DB::table('delivery_tracking')->insertGetId([
-            'order_id' => $request->input('order_id'),
-            'delivery_method' => $request->input('delivery_method'),
-            'delivery_status' => 'preparing',   // always starts at preparing
-            'courier_name' => $request->input('courier_name'),
-            'tracking_number' => $request->input('tracking_number'),
-            'delivery_address' => $request->input('delivery_address'),
-            'estimated_delivery_date' => $request->input('estimated_delivery_date'),
-            'updated_by' => Auth::id(),
-            'notes' => $request->input('notes'),
-            'created_at' => now(),
-            'updated_at' => now(),
-        ], 'tracking_id');
 
         return response()->json(
             DB::table('delivery_tracking')->where('tracking_id', $id)->first(),
@@ -142,6 +145,16 @@ class DeliveryController extends Controller
             'notes' => 'nullable|string|max:1000',
         ]);
 
+        // One request per delivery at a time, so a double click cannot notify, audit or count twice.
+        try {
+            return Cache::lock("vfrb:delivery:{$id}", 30)->block(5, fn () => $this->applyStatus($request, $id));
+        } catch (\Illuminate\Contracts\Cache\LockTimeoutException) {
+            return response()->json(['message' => 'This delivery is being updated. Try again in a moment.'], 409);
+        }
+    }
+
+    private function applyStatus(Request $request, int $id)
+    {
         $row = DB::table('delivery_tracking')->where('tracking_id', $id)->first();
         if (! $row) {
             return response()->json(['message' => 'Delivery record not found.'], 404);
