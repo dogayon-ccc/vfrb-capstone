@@ -249,27 +249,33 @@ class BillingService
      */
     public function markPaid(Invoice $invoice, int $userId, string $method, ?string $referenceNo, ?string $notes): array
     {
-        if ($invoice->status !== 'issued') {
-            return ['error' => ["Invoice is {$invoice->status}.", 409]];
-        }
+        // Order row first, then the invoice: the same lock order recordPayment() uses, so two requests cannot deadlock.
+        // The status and balance are read under the lock, so a double submit records the payment once.
+        return DB::transaction(function () use ($invoice, $userId, $method, $referenceNo, $notes) {
+            DB::table('orders')->where('order_id', $invoice->order_id)->lockForUpdate()->value('order_id');
+            $invoice = Invoice::where('invoice_id', $invoice->invoice_id)->lockForUpdate()->first();
+            if (! $invoice || $invoice->status !== 'issued') {
+                return ['error' => ['Invoice is '.($invoice->status ?? 'missing').'.', 409]];
+            }
 
-        $balance = $this->balance($invoice->order_id, $invoice->total_amount);
-        if ($balance <= 0) {
-            $invoice->update(['status' => 'paid', 'paid_at' => now(), 'marked_paid_by' => $userId]);
+            $balance = $this->balance($invoice->order_id, $invoice->total_amount);
+            if ($balance <= 0) {
+                $invoice->update(['status' => 'paid', 'paid_at' => now(), 'marked_paid_by' => $userId]);
 
-            return ['invoice' => $invoice->fresh(), 'receipt' => null];
-        }
+                return ['invoice' => $invoice->fresh(), 'receipt' => null];
+            }
 
-        $hasTxn = DB::table('sales_transactions')->where('order_id', $invoice->order_id)->exists();
-        $result = $this->recordPayment(
-            $invoice->order_id, $balance, $method, null, null, $notes,
-            $hasTxn ? null : $invoice->total_amount, $userId, $referenceNo
-        );
-        if (isset($result['error'])) {
-            return ['error' => [$result['error']['message'], 422]];
-        }
+            $hasTxn = DB::table('sales_transactions')->where('order_id', $invoice->order_id)->exists();
+            $result = $this->recordPayment(
+                $invoice->order_id, $balance, $method, null, null, $notes,
+                $hasTxn ? null : $invoice->total_amount, $userId, $referenceNo
+            );
+            if (isset($result['error'])) {
+                return ['error' => [$result['error']['message'], 422]];
+            }
 
-        return ['invoice' => $invoice->fresh(), 'receipt' => $result['receipt'], 'result' => $result];
+            return ['invoice' => $invoice->fresh(), 'receipt' => $result['receipt'], 'result' => $result];
+        });
     }
 
     public function void(Invoice $invoice): array

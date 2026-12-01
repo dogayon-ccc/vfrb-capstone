@@ -445,35 +445,47 @@ class PurchaseOrderController extends Controller
         }
 
         $total = $rfq->qty_needed * $response->unit_price;
-        $poNumber = 'PO-'.now()->format('Ymd').'-'.strtoupper(substr(uniqid(), -5));
 
-        $poId = DB::table('purchase_orders')->insertGetId([
-            'po_number' => $poNumber,
-            'supplier_id' => $response->supplier_id,
-            'created_by' => Auth::id(),
-            'status' => 'sent',
-            'total_amount' => $total,
-            'expected_delivery_date' => $request->input('expected_delivery_date'),
-            'notes' => $request->input('notes'),
-            'color_mismatch' => 0,
-            'color_confirmed' => 0,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ], 'po_id');
+        // Re-checked under a row lock so a double click, or a second manager, cannot turn one RFQ into two purchase orders.
+        $made = DB::transaction(function () use ($id, $rfq, $response, $request, $total) {
+            if (DB::table('rfq_requests')->where('rfq_id', $id)->lockForUpdate()->value('status') !== 'open') {
+                return null;
+            }
+            $poNumber = 'PO-'.now()->format('Ymd').'-'.strtoupper(substr(uniqid(), -5));
 
-        DB::table('purchase_order_items')->insert([
-            'po_id' => $poId,
-            'material_id' => $rfq->material_id,
-            'qty' => $rfq->qty_needed,
-            'unit_cost' => $response->unit_price,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
+            $poId = DB::table('purchase_orders')->insertGetId([
+                'po_number' => $poNumber,
+                'supplier_id' => $response->supplier_id,
+                'created_by' => Auth::id(),
+                'status' => 'sent',
+                'total_amount' => $total,
+                'expected_delivery_date' => $request->input('expected_delivery_date'),
+                'notes' => $request->input('notes'),
+                'color_mismatch' => 0,
+                'color_confirmed' => 0,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ], 'po_id');
 
-        // Close the RFQ
-        DB::table('rfq_requests')
-            ->where('rfq_id', $id)
-            ->update(['status' => 'closed', 'updated_at' => now()]);
+            DB::table('purchase_order_items')->insert([
+                'po_id' => $poId,
+                'material_id' => $rfq->material_id,
+                'qty' => $rfq->qty_needed,
+                'unit_cost' => $response->unit_price,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            DB::table('rfq_requests')
+                ->where('rfq_id', $id)
+                ->update(['status' => 'closed', 'updated_at' => now()]);
+
+            return [$poId, $poNumber];
+        });
+        if (! $made) {
+            return response()->json(['message' => 'RFQ is already closed.'], 409);
+        }
+        [$poId, $poNumber] = $made;
 
         Cache::forget('dashboard_stats');
 
