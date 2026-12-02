@@ -861,7 +861,8 @@ class ProductionStageService
                 ? $order->promised_date
                 : now()->addDays(3)->toDateString();
 
-            DB::table('delivery_tracking')->insert([
+            // delivery_tracking.order_id is unique: a concurrent packing log loses quietly instead of aborting this one.
+            DB::table('delivery_tracking')->insertOrIgnore([
                 'order_id' => $orderId,
                 'delivery_method' => $pickup ? 'pickup' : 'vfrb_deliver',
                 'delivery_status' => 'preparing',

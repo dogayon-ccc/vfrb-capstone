@@ -75,4 +75,16 @@ class DeliveryConcurrencyTest extends TestCase
         $this->assertTrue($lock->get());
         $lock->release();
     }
+
+    public function test_the_database_refuses_a_second_delivery_row_for_one_order(): void
+    {
+        $o = $this->order();
+        $row = ['order_id' => $o, 'delivery_method' => 'pickup', 'delivery_status' => 'preparing', 'created_at' => now(), 'updated_at' => now()];
+        DB::table('delivery_tracking')->insert($row);
+
+        $this->assertSame(0, DB::table('delivery_tracking')->insertOrIgnore($row));
+        $this->assertSame(1, DB::table('delivery_tracking')->where('order_id', $o)->count());
+        $this->expectException(\Illuminate\Database\QueryException::class);
+        DB::transaction(fn () => DB::table('delivery_tracking')->insert($row));
+    }
 }
