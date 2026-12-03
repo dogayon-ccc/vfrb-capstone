@@ -108,10 +108,11 @@ class ProductionController extends Controller
         // All 7 production stages
         $productionStages = ['pattern', 'segregation', 'cutting', 'sewing', 'qc', 'pressing', 'packing'];
 
+        $physicalPieces = ProductionStageService::physicalPieces($orderId);
         $stages = [];
         foreach ($productionStages as $stage) {
             $row = $trackingRows[$stage] ?? null;
-            $qtyTarget = $row->qty_target ?? $order->quantity_ordered ?? 0;
+            $qtyTarget = $row->qty_target ?? $physicalPieces;
             $qtyCompleted = $row->qty_completed ?? 0;
             $isComplete = $qtyCompleted >= $qtyTarget && $qtyTarget > 0;
             $pct = $qtyTarget > 0 ? min(100, round($qtyCompleted / $qtyTarget * 100)) : 0;

@@ -176,7 +176,7 @@ class ProductionStageService
                 ->where('stage', $stage)
                 ->lockForUpdate()
                 ->first();
-            $qtyTarget = $existing && $existing->qty_target > 0 ? (int) $existing->qty_target : (int) $order->quantity_ordered;
+            $qtyTarget = $existing && $existing->qty_target > 0 ? (int) $existing->qty_target : self::physicalPieces($orderId);
             $done = (int) ($existing->qty_completed ?? 0);
             $label = self::stageLabel($stage);
 
@@ -398,6 +398,15 @@ class ProductionStageService
         };
     }
 
+    // Physical garment pieces on an order: the per-piece size rows when the order has them (a set of N sets is 2N pieces),
+    // otherwise quantity_ordered (single garments and older orders). Production stage targets are counted in these pieces.
+    public static function physicalPieces(int $orderId): int
+    {
+        $pieces = (int) DB::table('measurements')->where('order_id', $orderId)->whereNotNull('piece')->sum('qty');
+
+        return $pieces > 0 ? $pieces : (int) DB::table('orders')->where('order_id', $orderId)->value('quantity_ordered');
+    }
+
     // Ordered pieces per size column from measurements (standard rows' qty; a custom-measurement row takes the rest
     // of quantity_ordered). Null when the order has no size breakdown at all (older orders): only the total is enforced.
     public static function orderedBySize(int $orderId): ?array
@@ -492,7 +501,7 @@ class ProductionStageService
 
         $ordered = self::orderedBySize($orderId);
         $done = self::completedBySize($orderId);
-        $total = (int) $order->quantity_ordered;
+        $total = self::physicalPieces($orderId);
         $sizes = array_filter(self::SIZE_COLS, fn ($c) => $ordered ? $ordered[$c] > 0 : array_sum(array_column($done, $c)) > 0);
 
         $stages = [];
@@ -584,7 +593,7 @@ class ProductionStageService
         }
         $check = array_slice(array_keys($stages), 0, $upTo + ($inclusive ? 1 : 0));
 
-        $ordered = (int) DB::table('orders')->where('order_id', $orderId)->value('quantity_ordered');
+        $ordered = self::physicalPieces($orderId);
         $rows = DB::table('order_production_tracking')->where('order_id', $orderId)->whereIn('stage', $check)->get()->keyBy('stage');
 
         $open = [];
