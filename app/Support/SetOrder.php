@@ -9,21 +9,24 @@ final class SetOrder
 
     public const PIECES = ['top', 'bottom'];
 
+    // A full-length garment (dress, coverall) is ordered on its own, with one matrix.
+    public const SINGLE = ['full'];
+
     public const MIN_PER_PIECE = 100;
 
     public const ORDERABLE = ['accepted', 'approved'];
 
     /** Returns [matrix, error]. The matrix is normalised to whole-number quantities for every configured size. */
-    public static function normalise(mixed $raw): array
+    public static function normalise(mixed $raw, array $pieces = self::PIECES): array
     {
         if (is_string($raw)) {
             $raw = json_decode($raw, true);
         }
-        if (! is_array($raw) || array_diff(array_keys($raw), self::PIECES) || count($raw) !== 2) {
-            return [null, 'Send one size matrix for the top and one for the bottom.'];
+        if (! is_array($raw) || array_diff(array_keys($raw), $pieces) || count($raw) !== count($pieces)) {
+            return [null, $pieces === self::SINGLE ? 'Send one size matrix for the garment.' : 'Send one size matrix for the top and one for the bottom.'];
         }
         $out = [];
-        foreach (self::PIECES as $piece) {
+        foreach ($pieces as $piece) {
             if (! is_array($raw[$piece] ?? null) || array_diff(array_map('strtoupper', array_keys($raw[$piece])), self::SIZES)) {
                 return [null, "The {$piece} matrix has a size that is not offered."];
             }
@@ -42,6 +45,11 @@ final class SetOrder
 
     public static function check(array $matrix): ?string
     {
+        if (isset($matrix['full'])) {
+            $n = array_sum($matrix['full']);
+
+            return $n < self::MIN_PER_PIECE ? 'An order needs at least '.self::MIN_PER_PIECE." pieces ({$n} entered)." : null;
+        }
         $top = array_sum($matrix['top']);
         $bottom = array_sum($matrix['bottom']);
         $min = self::MIN_PER_PIECE;

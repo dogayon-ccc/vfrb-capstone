@@ -49,6 +49,7 @@ use App\Support\OrderStatusLabel;
 use App\Support\SetOrder;
 use App\Support\SafeRemoteImage;
 use App\Support\SetPairs;
+use App\Support\StudioGarments;
 use App\Support\StudioSet;
 use App\Support\UploadDisk;
 use Barryvdh\DomPDF\Facade\Pdf;
@@ -264,6 +265,9 @@ class OrderController extends Controller
         if ($request->filled('reference_validation_id')) {
             return $this->storeSetOrder($request);
         }
+        if ($request->filled('studio_set')) {
+            return $this->storeStudioOrder($request);
+        }
         // Every new order is a validated complete set. Historical single-piece orders stay readable; no flag re-opens this path.
         return response()->json(['message' => 'Upload a complete uniform-set reference and enter top and bottom sizes to place an order.', 'errors' => ['reference_validation_id' => ['A validated uniform-set reference is required.']]], 422);
     }
@@ -388,6 +392,144 @@ class OrderController extends Controller
         if ($order->studio_config) {
             $order->studio_config = json_decode($order->studio_config, true);
         }
+
+        return response()->json(['order' => self::clientMoney(self::clientStatus($order))], 201);
+    }
+
+    // ── Design Studio order: one parent order, no uploaded reference ──────────────
+    // A two-piece set (top + bottom, pair must be on approved_set_pairs) or one full-length garment (dress, coverall).
+    // The server never accepts a client-supplied reference id here; the pair and each garment's role are decided from server lists.
+    private function storeStudioOrder(Request $request)
+    {
+        $minDate = now()->addDays((int) config('vfrb.min_promised_days', 7))->toDateString();
+        $request->validate([
+            'studio_set' => 'required|string|max:600000',
+            'size_matrix' => 'required|string',
+            'quantity_ordered' => 'nullable|integer',
+            'fabric_type' => 'nullable|string|max:100',
+            'delivery_address' => 'nullable|string|max:1000',
+            'delivery_method' => 'nullable|in:vfrb_deliver,pickup',
+            'color' => 'nullable|string|max:50',
+            'preferred_date' => 'nullable|date|after_or_equal:'.$minDate,
+            'deadline' => 'nullable|date|after_or_equal:'.$minDate,
+            'po_reference' => 'nullable|string|max:100',
+            'client_design_notes' => 'nullable|string|max:2000',
+            'special_notes' => 'nullable|string|max:2000',
+            'piece_previews' => 'nullable|array',
+            'piece_previews.*' => 'file|mimes:png|max:5120',
+            'design_3d_snapshot_file' => 'nullable|file|mimes:png|max:5120',
+        ]);
+        $fail = fn (string $field, string $msg) => response()->json(['message' => $msg, 'errors' => [$field => [$msg]]], 422);
+
+        $set = json_decode($request->input('studio_set'), true);
+        $pieces = is_array($set) && is_array($set['pieces'] ?? null) ? $set['pieces'] : [];
+        $keys = array_keys($pieces);
+        sort($keys);
+        $slots = $keys === ['bottom', 'top'] ? SetOrder::PIECES : ($keys === SetOrder::SINGLE ? SetOrder::SINGLE : null);
+        if (! $slots) {
+            return $fail('studio_set', 'Send the top and bottom of a uniform set, or one full-length garment.');
+        }
+
+        $garments = [];
+        $configs = [];
+        foreach ($slots as $slot) {
+            $piece = is_array($pieces[$slot] ?? null) ? $pieces[$slot] : [];
+            $garment = $piece['garment'] ?? null;
+            $role = is_string($garment) ? StudioGarments::role($garment) : null;
+            if ($role !== $slot) {
+                return $fail('studio_set', $role === 'full' && $slot !== 'full'
+                    ? 'A full-length garment is ordered on its own, not as part of a two-piece set.'
+                    : "The {$slot} is not a garment VFRB offers for that part.");
+            }
+            if (! is_array($piece['studio_config'] ?? null)) {
+                return $fail('studio_set', 'The saved design could not be read. Re-open it in Design Studio and try again.');
+            }
+            $cfg = $piece['studio_config'];
+            unset($cfg['previewPng'], $cfg['uniformSet']);
+            $garments[$slot] = $garment;
+            $configs[$slot] = $cfg;
+        }
+
+        [$matrix, $err] = SetOrder::normalise($request->input('size_matrix'), $slots);
+        $err ??= $matrix ? SetOrder::check($matrix) : null;
+        if (! $err && $request->filled('quantity_ordered') && (int) $request->input('quantity_ordered') !== array_sum($matrix[$slots[0]])) {
+            $err = 'The quantity does not match the size matrices.';
+        }
+        if ($err) {
+            return $fail('size_matrix', $err);
+        }
+        if ($slots === SetOrder::PIECES && ! SetPairs::approved($garments['top'], $garments['bottom'])) {
+            return $fail('studio_set', 'This top and bottom are not an approved VFRB set yet. Choose another pairing or contact VFRB.');
+        }
+
+        $dedupe = 'studio-order:'.Auth::id().':'.sha1($request->input('studio_set').'|'.$request->input('size_matrix'));
+        if ($existing = Cache::get($dedupe)) {
+            return response()->json(['message' => "You already submitted this design as order #{$existing}.", 'order_id' => $existing], 409);
+        }
+        $lock = Cache::lock('order-submit:'.Auth::id().':studio:'.sha1($dedupe), 10);
+        if (! $lock->get()) {
+            return response()->json(['message' => 'Your previous order submission is still being processed. Please wait a moment before trying again.'], 409);
+        }
+
+        $stored = [];
+        foreach ($slots as $slot) {
+            $file = $request->file("piece_previews.$slot");
+            $stored[$slot] = ['garment' => $garments[$slot], 'config' => $configs[$slot], 'preview' => $file ? $file->store('design-previews', $this->designRefDisk()) : null];
+        }
+        $snapshotPath = $request->hasFile('design_3d_snapshot_file') && Schema::hasColumn('orders', 'client_design_3d_snapshot_file')
+            ? $request->file('design_3d_snapshot_file')->store('design-previews', $this->designRefDisk()) : null;
+        // Legacy readers use the top-level config (the first piece); studioSet keeps every piece with its own preview.
+        $studioConfig = json_encode($configs[$slots[0]] + ['studioSet' => ['kind' => count($slots) === 2 ? 'set' : 'single', 'pieces' => $stored]]);
+        $qty = array_sum($matrix[$slots[0]]);
+        $label = count($slots) === 2 ? 'uniform-set order' : 'order';
+
+        $orderId = DB::transaction(function () use ($request, $matrix, $slots, $garments, $stored, $studioConfig, $snapshotPath, $qty, $label) {
+            $orderId = DB::table('orders')->insertGetId(($snapshotPath ? ['client_design_3d_snapshot_file' => $snapshotPath] : []) + [
+                'user_id' => Auth::id(),
+                'garment_type' => implode(' + ', $garments),
+                'color' => $request->input('color'),
+                'quantity_ordered' => $qty,
+                'order_type' => 'direct',
+                'payment_terms' => self::paymentTermsFor('direct'),
+                'sizing_type' => 'standard',
+                'target_delivery_date' => $request->input('preferred_date') ?: $request->input('deadline'),
+                'fabric_type' => $request->input('fabric_type'),
+                'delivery_address' => $request->input('delivery_method') === 'pickup' ? null : $request->input('delivery_address'),
+                'delivery_method' => $request->input('delivery_method') ?: 'vfrb_deliver',
+                'po_reference' => $request->input('po_reference'),
+                'client_design_notes' => $request->input('client_design_notes'),
+                'client_design_ref_file' => null,
+                'reference_validation_id' => null,
+                'client_design_preview_file' => $stored[$slots[0]]['preview'],
+                'studio_config' => $studioConfig,
+                'status' => 'pending',
+                'ai_recommendation_status' => 'not_requested',
+                'qc_required' => 1,
+                'notes' => $request->input('special_notes'),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ], 'order_id');
+
+            foreach ($matrix as $piece => $row) {
+                foreach ($row as $size => $n) {
+                    if ($n > 0) {
+                        DB::table('measurements')->insert(['order_id' => $orderId, 'user_id' => Auth::id(), 'type' => 'standard',
+                            'size_label' => $size, 'piece' => $piece, 'qty' => $n, 'created_at' => now(), 'updated_at' => now()]);
+                    }
+                }
+            }
+            $managerIds = $this->notifyManagers($orderId, "New {$label} #$orderId submitted by customer ({$qty} sets).");
+            EmailNotify::users($managerIds, new PortalMailNotification(
+                "New VFRB order #{$orderId}", ["A customer submitted Design Studio {$label} #{$orderId} ({$qty}). It is waiting for review and confirmation."],
+                'Review order', "/admin/orders/{$orderId}"));
+
+            return $orderId;
+        });
+
+        Cache::put($dedupe, $orderId, 120);
+        Cache::forget('dashboard_stats');
+        $order = DB::table('orders')->where('order_id', $orderId)->first();
+        $order->studio_config = json_decode($order->studio_config, true);
 
         return response()->json(['order' => self::clientMoney(self::clientStatus($order))], 201);
     }
