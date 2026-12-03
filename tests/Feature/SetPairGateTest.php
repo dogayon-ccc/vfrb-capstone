@@ -59,7 +59,7 @@ class SetPairGateTest extends TestCase
 
     private function body(int $id): array
     {
-        return ['reference_validation_id' => $id, 'size_matrix' => json_encode(['top' => ['M' => 100], 'bottom' => ['L' => 100]])];
+        return ['reference_validation_id' => $id, 'size_matrix' => json_encode(['top' => ['M' => 100], 'bottom' => ['L' => 100]]), 'delivery_address' => 'Calamba, Laguna'];
     }
 
     public function test_the_old_single_piece_path_is_closed_for_every_customer_request(): void

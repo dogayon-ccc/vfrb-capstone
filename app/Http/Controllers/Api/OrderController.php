@@ -63,6 +63,13 @@ use Illuminate\Support\Facades\Storage;
 
 class OrderController extends Controller
 {
+    // One submission can store up to three 5 MB images and write the order; the function limit is 60 s (vercel.json maxDuration).
+    // The lock must outlive that whole request, and `finally` frees it earlier. A crashed request is blocked for at most this long.
+    private const SUBMIT_LOCK_SECONDS = 60;
+
+    // How long an identical Studio submission is answered with the order it already created.
+    private const STUDIO_DEDUPE_SECONDS = 120;
+
     use NotifiesOrderParties;
     use BlocksUnorderableSets;
 
@@ -81,6 +88,55 @@ class OrderController extends Controller
     private function designRefDisk(): string
     {
         return UploadDisk::name();
+    }
+
+    // Drops keys only the server may write and stamps the server-validated garment, so a client config cannot forge set links or identity.
+    private static function cleanDesignConfig(mixed $cfg, ?string $garment = null): array
+    {
+        $cfg = is_array($cfg) ? $cfg : [];
+        unset($cfg['previewPng'], $cfg['uniformSet'], $cfg['studioSet']);
+        if ($garment !== null) {
+            $cfg['garment'] = $garment;
+        }
+
+        return $cfg;
+    }
+
+    // Stores one uploaded image and records its path, so a failed request removes exactly the files it created.
+    private function storeUpload(Request $request, string $key, array &$created): ?string
+    {
+        $file = $request->file($key);
+        if (! $file) {
+            return null;
+        }
+        $path = $file->store('design-previews', $this->designRefDisk());
+        if ($path === false) {
+            throw new \RuntimeException('The design preview could not be stored.');
+        }
+
+        return $created[] = $path;
+    }
+
+    private function discardUploads(array $paths): void
+    {
+        foreach ($paths as $path) {
+            try {
+                Storage::disk($this->designRefDisk())->delete($path);
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        }
+    }
+
+    // Deliveries need somewhere to go; pickup does not.
+    private function missingAddressResponse(Request $request): ?\Illuminate\Http\JsonResponse
+    {
+        if ($request->input('delivery_method') === 'pickup' || trim((string) $request->input('delivery_address')) !== '') {
+            return null;
+        }
+        $msg = 'Enter where VFRB should deliver, or choose pickup.';
+
+        return response()->json(['message' => $msg, 'errors' => ['delivery_address' => [$msg]]], 422);
     }
 
     // Resolves a stored design_ref_file path into a real, loadable URL on
@@ -295,6 +351,10 @@ class OrderController extends Controller
             'design_3d_snapshot_file' => 'nullable|file|mimes:png|max:5120',
         ]);
 
+        if ($missing = $this->missingAddressResponse($request)) {
+            return $missing;
+        }
+
         [$matrix, $err] = SetOrder::normalise($request->input('size_matrix'));
         $err ??= $matrix ? SetOrder::check($matrix) : null;
         if (! $err && $request->filled('quantity_ordered') && (int) $request->input('quantity_ordered') !== array_sum($matrix['top'])) {
@@ -323,77 +383,83 @@ class OrderController extends Controller
             return response()->json(['message' => 'The uploaded reference could not be re-checked. Please upload it again.'], 422);
         }
 
-        $lock = Cache::lock('order-submit:'.Auth::id().':set:'.$val->id, 10);
+        $lock = Cache::lock('order-submit:'.Auth::id().':set:'.$val->id, self::SUBMIT_LOCK_SECONDS);
         if (! $lock->get()) {
             return response()->json(['message' => 'Your previous order submission is still being processed. Please wait a moment before trying again.'], 409);
         }
 
-        $previewPath = $request->hasFile('design_preview_file') ? $request->file('design_preview_file')->store('design-previews', $this->designRefDisk()) : null;
-        $snapshotPath = $request->hasFile('design_3d_snapshot_file') && Schema::hasColumn('orders', 'client_design_3d_snapshot_file')
-            ? $request->file('design_3d_snapshot_file')->store('design-previews', $this->designRefDisk()) : null;
         $studioConfig = null;
         if ($request->filled('studio_config')) {
-            $decoded = json_decode($request->input('studio_config'), true);
-            unset($decoded['previewPng']);
-            $studioConfig = json_encode($decoded);
+            $studioConfig = json_encode(self::cleanDesignConfig(json_decode($request->input('studio_config'), true), $val->top_garment));
         }
         $sets = array_sum($matrix['top']);
 
-        $orderId = DB::transaction(function () use ($request, $val, $matrix, $sets, $previewPath, $snapshotPath, $studioConfig) {
-            $fresh = DB::table('reference_validations')->where('id', $val->id)->lockForUpdate()->first();
-            if ($fresh->order_id) {
-                abort(422, 'This reference was already used for an order.');
-            }
-            $orderId = DB::table('orders')->insertGetId(($snapshotPath ? ['client_design_3d_snapshot_file' => $snapshotPath] : []) + [
-                'user_id' => Auth::id(),
-                'garment_type' => $val->top_garment.' + '.$val->bottom_garment,
-                'color' => $request->input('color'),
-                'quantity_ordered' => $sets,
-                'order_type' => 'direct',
-                'payment_terms' => self::paymentTermsFor('direct'),
-                'sizing_type' => 'standard',
-                'target_delivery_date' => $request->input('preferred_date') ?: $request->input('deadline'),
-                'fabric_type' => $request->input('fabric_type'),
-                'delivery_address' => $request->input('delivery_method') === 'pickup' ? null : $request->input('delivery_address'),
-                'delivery_method' => $request->input('delivery_method') ?: 'vfrb_deliver',
-                'po_reference' => $request->input('po_reference'),
-                'client_design_notes' => $request->input('client_design_notes'),
-                'client_design_ref_file' => $val->path,
-                'reference_validation_id' => $val->id,
-                'client_design_preview_file' => $previewPath,
-                'studio_config' => $studioConfig,
-                'status' => 'pending',
-                'ai_recommendation_status' => 'not_requested',
-                'qc_required' => 1,
-                'notes' => $request->input('special_notes'),
-                'created_at' => now(),
-                'updated_at' => now(),
-            ], 'order_id');
+        $stored = [];
+        try {
+            $previewPath = $this->storeUpload($request, 'design_preview_file', $stored);
+            $snapshotPath = Schema::hasColumn('orders', 'client_design_3d_snapshot_file') ? $this->storeUpload($request, 'design_3d_snapshot_file', $stored) : null;
 
-            DB::table('reference_validations')->where('id', $val->id)->update(['order_id' => $orderId, 'updated_at' => now()]);
-            foreach ($matrix as $piece => $row) {
-                foreach ($row as $size => $qty) {
-                    if ($qty > 0) {
-                        DB::table('measurements')->insert(['order_id' => $orderId, 'user_id' => Auth::id(), 'type' => 'standard',
-                            'size_label' => $size, 'piece' => $piece, 'qty' => $qty, 'created_at' => now(), 'updated_at' => now()]);
+            $orderId = DB::transaction(function () use ($request, $val, $matrix, $sets, $previewPath, $snapshotPath, $studioConfig) {
+                $fresh = DB::table('reference_validations')->where('id', $val->id)->lockForUpdate()->first();
+                if ($fresh->order_id) {
+                    abort(422, 'This reference was already used for an order.');
+                }
+                $orderId = DB::table('orders')->insertGetId(($snapshotPath ? ['client_design_3d_snapshot_file' => $snapshotPath] : []) + [
+                    'user_id' => Auth::id(),
+                    'garment_type' => $val->top_garment.' + '.$val->bottom_garment,
+                    'color' => $request->input('color'),
+                    'quantity_ordered' => $sets,
+                    'order_type' => 'direct',
+                    'payment_terms' => self::paymentTermsFor('direct'),
+                    'sizing_type' => 'standard',
+                    'target_delivery_date' => $request->input('preferred_date') ?: $request->input('deadline'),
+                    'fabric_type' => $request->input('fabric_type'),
+                    'delivery_address' => $request->input('delivery_method') === 'pickup' ? null : trim((string) $request->input('delivery_address')),
+                    'delivery_method' => $request->input('delivery_method') ?: 'vfrb_deliver',
+                    'po_reference' => $request->input('po_reference'),
+                    'client_design_notes' => $request->input('client_design_notes'),
+                    'client_design_ref_file' => $val->path,
+                    'reference_validation_id' => $val->id,
+                    'client_design_preview_file' => $previewPath,
+                    'studio_config' => $studioConfig,
+                    'status' => 'pending',
+                    'ai_recommendation_status' => 'not_requested',
+                    'qc_required' => 1,
+                    'notes' => $request->input('special_notes'),
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ], 'order_id');
+
+                DB::table('reference_validations')->where('id', $val->id)->update(['order_id' => $orderId, 'updated_at' => now()]);
+                foreach ($matrix as $piece => $row) {
+                    foreach ($row as $size => $qty) {
+                        if ($qty > 0) {
+                            DB::table('measurements')->insert(['order_id' => $orderId, 'user_id' => Auth::id(), 'type' => 'standard',
+                                'size_label' => $size, 'piece' => $piece, 'qty' => $qty, 'created_at' => now(), 'updated_at' => now()]);
+                        }
                     }
                 }
+                $managerIds = $this->notifyManagers($orderId, "New uniform-set order #$orderId submitted by customer ({$sets} sets).");
+                EmailNotify::users($managerIds, new PortalMailNotification(
+                    "New VFRB order #{$orderId}", ["A customer submitted set order #{$orderId} ({$sets} sets). It is waiting for review and confirmation."],
+                    'Review order', "/admin/orders/{$orderId}"));
+
+                return $orderId;
+            });
+
+            Cache::forget('dashboard_stats');
+            $order = DB::table('orders')->where('order_id', $orderId)->first();
+            if ($order->studio_config) {
+                $order->studio_config = json_decode($order->studio_config, true);
             }
-            $managerIds = $this->notifyManagers($orderId, "New uniform-set order #$orderId submitted by customer ({$sets} sets).");
-            EmailNotify::users($managerIds, new PortalMailNotification(
-                "New VFRB order #{$orderId}", ["A customer submitted set order #{$orderId} ({$sets} sets). It is waiting for review and confirmation."],
-                'Review order', "/admin/orders/{$orderId}"));
 
-            return $orderId;
-        });
-
-        Cache::forget('dashboard_stats');
-        $order = DB::table('orders')->where('order_id', $orderId)->first();
-        if ($order->studio_config) {
-            $order->studio_config = json_decode($order->studio_config, true);
+            return response()->json(['order' => self::clientMoney(self::clientStatus($order))], 201);
+        } catch (\Throwable $e) {
+            $this->discardUploads($stored);
+            throw $e;
+        } finally {
+            $lock->release();
         }
-
-        return response()->json(['order' => self::clientMoney(self::clientStatus($order))], 201);
     }
 
     // ── Design Studio order: one parent order, no uploaded reference ──────────────
@@ -419,6 +485,9 @@ class OrderController extends Controller
             'piece_previews.*' => 'file|mimes:png|max:5120',
             'design_3d_snapshot_file' => 'nullable|file|mimes:png|max:5120',
         ]);
+        if ($missing = $this->missingAddressResponse($request)) {
+            return $missing;
+        }
         $fail = fn (string $field, string $msg) => response()->json(['message' => $msg, 'errors' => [$field => [$msg]]], 422);
 
         $set = json_decode($request->input('studio_set'), true);
@@ -444,10 +513,8 @@ class OrderController extends Controller
             if (! is_array($piece['studio_config'] ?? null)) {
                 return $fail('studio_set', 'The saved design could not be read. Re-open it in Design Studio and try again.');
             }
-            $cfg = $piece['studio_config'];
-            unset($cfg['previewPng'], $cfg['uniformSet']);
             $garments[$slot] = $garment;
-            $configs[$slot] = $cfg;
+            $configs[$slot] = self::cleanDesignConfig($piece['studio_config'], $garment);
         }
 
         [$matrix, $err] = SetOrder::normalise($request->input('size_matrix'), $slots);
@@ -463,75 +530,85 @@ class OrderController extends Controller
         }
 
         $dedupe = 'studio-order:'.Auth::id().':'.sha1($request->input('studio_set').'|'.$request->input('size_matrix'));
-        if ($existing = Cache::get($dedupe)) {
-            return response()->json(['message' => "You already submitted this design as order #{$existing}.", 'order_id' => $existing], 409);
-        }
-        $lock = Cache::lock('order-submit:'.Auth::id().':studio:'.sha1($dedupe), 10);
+        $lock = Cache::lock('order-submit:'.Auth::id().':studio:'.sha1($dedupe), self::SUBMIT_LOCK_SECONDS);
         if (! $lock->get()) {
             return response()->json(['message' => 'Your previous order submission is still being processed. Please wait a moment before trying again.'], 409);
         }
 
         $stored = [];
-        foreach ($slots as $slot) {
-            $file = $request->file("piece_previews.$slot");
-            $stored[$slot] = ['garment' => $garments[$slot], 'config' => $configs[$slot], 'preview' => $file ? $file->store('design-previews', $this->designRefDisk()) : null];
-        }
-        $snapshotPath = $request->hasFile('design_3d_snapshot_file') && Schema::hasColumn('orders', 'client_design_3d_snapshot_file')
-            ? $request->file('design_3d_snapshot_file')->store('design-previews', $this->designRefDisk()) : null;
-        // Legacy readers use the top-level config (the first piece); studioSet keeps every piece with its own preview.
-        $studioConfig = json_encode($configs[$slots[0]] + ['studioSet' => ['kind' => count($slots) === 2 ? 'set' : 'single', 'pieces' => $stored]]);
-        $qty = array_sum($matrix[$slots[0]]);
-        $label = count($slots) === 2 ? 'uniform-set order' : 'order';
+        try {
+            // Checked only once the lock is held, so a request that waited sees the order the first one finished.
+            if ($existing = Cache::get($dedupe)) {
+                return response()->json(['message' => "You already submitted this design as order #{$existing}.", 'order_id' => $existing], 409);
+            }
 
-        $orderId = DB::transaction(function () use ($request, $matrix, $slots, $garments, $stored, $studioConfig, $snapshotPath, $qty, $label) {
-            $orderId = DB::table('orders')->insertGetId(($snapshotPath ? ['client_design_3d_snapshot_file' => $snapshotPath] : []) + [
-                'user_id' => Auth::id(),
-                'garment_type' => implode(' + ', $garments),
-                'color' => $request->input('color'),
-                'quantity_ordered' => $qty,
-                'order_type' => 'direct',
-                'payment_terms' => self::paymentTermsFor('direct'),
-                'sizing_type' => 'standard',
-                'target_delivery_date' => $request->input('preferred_date') ?: $request->input('deadline'),
-                'fabric_type' => $request->input('fabric_type'),
-                'delivery_address' => $request->input('delivery_method') === 'pickup' ? null : $request->input('delivery_address'),
-                'delivery_method' => $request->input('delivery_method') ?: 'vfrb_deliver',
-                'po_reference' => $request->input('po_reference'),
-                'client_design_notes' => $request->input('client_design_notes'),
-                'client_design_ref_file' => null,
-                'reference_validation_id' => null,
-                'client_design_preview_file' => $stored[$slots[0]]['preview'],
-                'studio_config' => $studioConfig,
-                'status' => 'pending',
-                'ai_recommendation_status' => 'not_requested',
-                'qc_required' => 1,
-                'notes' => $request->input('special_notes'),
-                'created_at' => now(),
-                'updated_at' => now(),
-            ], 'order_id');
+            $pieceData = [];
+            foreach ($slots as $slot) {
+                $pieceData[$slot] = ['garment' => $garments[$slot], 'config' => $configs[$slot], 'preview' => $this->storeUpload($request, "piece_previews.$slot", $stored)];
+            }
+            $snapshotPath = Schema::hasColumn('orders', 'client_design_3d_snapshot_file') ? $this->storeUpload($request, 'design_3d_snapshot_file', $stored) : null;
+            // Legacy readers use the top-level config (the first piece); studioSet keeps every piece. It is assigned last: only the server writes it.
+            $studioConfig = $configs[$slots[0]];
+            $studioConfig['studioSet'] = ['kind' => count($slots) === 2 ? 'set' : 'single', 'pieces' => $pieceData];
+            $studioConfig = json_encode($studioConfig);
+            $qty = array_sum($matrix[$slots[0]]);
+            $label = count($slots) === 2 ? 'uniform-set order' : 'order';
 
-            foreach ($matrix as $piece => $row) {
-                foreach ($row as $size => $n) {
-                    if ($n > 0) {
-                        DB::table('measurements')->insert(['order_id' => $orderId, 'user_id' => Auth::id(), 'type' => 'standard',
-                            'size_label' => $size, 'piece' => $piece, 'qty' => $n, 'created_at' => now(), 'updated_at' => now()]);
+            $orderId = DB::transaction(function () use ($request, $matrix, $slots, $garments, $pieceData, $studioConfig, $snapshotPath, $qty, $label) {
+                $orderId = DB::table('orders')->insertGetId(($snapshotPath ? ['client_design_3d_snapshot_file' => $snapshotPath] : []) + [
+                    'user_id' => Auth::id(),
+                    'garment_type' => implode(' + ', $garments),
+                    'color' => $request->input('color'),
+                    'quantity_ordered' => $qty,
+                    'order_type' => 'direct',
+                    'payment_terms' => self::paymentTermsFor('direct'),
+                    'sizing_type' => 'standard',
+                    'target_delivery_date' => $request->input('preferred_date') ?: $request->input('deadline'),
+                    'fabric_type' => $request->input('fabric_type'),
+                    'delivery_address' => $request->input('delivery_method') === 'pickup' ? null : trim((string) $request->input('delivery_address')),
+                    'delivery_method' => $request->input('delivery_method') ?: 'vfrb_deliver',
+                    'po_reference' => $request->input('po_reference'),
+                    'client_design_notes' => $request->input('client_design_notes'),
+                    'client_design_ref_file' => null,
+                    'reference_validation_id' => null,
+                    'client_design_preview_file' => $pieceData[$slots[0]]['preview'],
+                    'studio_config' => $studioConfig,
+                    'status' => 'pending',
+                    'ai_recommendation_status' => 'not_requested',
+                    'qc_required' => 1,
+                    'notes' => $request->input('special_notes'),
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ], 'order_id');
+
+                foreach ($matrix as $piece => $row) {
+                    foreach ($row as $size => $n) {
+                        if ($n > 0) {
+                            DB::table('measurements')->insert(['order_id' => $orderId, 'user_id' => Auth::id(), 'type' => 'standard',
+                                'size_label' => $size, 'piece' => $piece, 'qty' => $n, 'created_at' => now(), 'updated_at' => now()]);
+                        }
                     }
                 }
-            }
-            $managerIds = $this->notifyManagers($orderId, "New {$label} #$orderId submitted by customer ({$qty} sets).");
-            EmailNotify::users($managerIds, new PortalMailNotification(
-                "New VFRB order #{$orderId}", ["A customer submitted Design Studio {$label} #{$orderId} ({$qty}). It is waiting for review and confirmation."],
-                'Review order', "/admin/orders/{$orderId}"));
+                $managerIds = $this->notifyManagers($orderId, "New {$label} #$orderId submitted by customer ({$qty} sets).");
+                EmailNotify::users($managerIds, new PortalMailNotification(
+                    "New VFRB order #{$orderId}", ["A customer submitted Design Studio {$label} #{$orderId} ({$qty}). It is waiting for review and confirmation."],
+                    'Review order', "/admin/orders/{$orderId}"));
 
-            return $orderId;
-        });
+                return $orderId;
+            });
 
-        Cache::put($dedupe, $orderId, 120);
-        Cache::forget('dashboard_stats');
-        $order = DB::table('orders')->where('order_id', $orderId)->first();
-        $order->studio_config = json_decode($order->studio_config, true);
+            Cache::put($dedupe, $orderId, self::STUDIO_DEDUPE_SECONDS);
+            Cache::forget('dashboard_stats');
+            $order = DB::table('orders')->where('order_id', $orderId)->first();
+            $order->studio_config = json_decode($order->studio_config, true);
 
-        return response()->json(['order' => self::clientMoney(self::clientStatus($order))], 201);
+            return response()->json(['order' => self::clientMoney(self::clientStatus($order))], 201);
+        } catch (\Throwable $e) {
+            $this->discardUploads($stored);
+            throw $e;
+        } finally {
+            $lock->release();
+        }
     }
 
     // ── GET /api/customer/dashboard ───────────────────────────────────────────

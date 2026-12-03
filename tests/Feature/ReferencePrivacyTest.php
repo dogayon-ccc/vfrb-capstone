@@ -109,6 +109,7 @@ class ReferencePrivacyTest extends TestCase
         DB::table('approved_set_pairs')->insertOrIgnore(['top_garment' => 'Polo Shirt', 'bottom_garment' => 'Shorts', 'created_at' => now(), 'updated_at' => now()]);
         $made = $this->actingAs($c, 'sanctum')->postJson('/api/customer/orders', [
             'reference_validation_id' => $id, 'size_matrix' => json_encode(['top' => ['M' => 100], 'bottom' => ['L' => 100]]),
+            'delivery_address' => 'Calamba, Laguna',
         ])->assertCreated();
         $oid = $made->json('order.order_id');
         DB::table('material_recommendations')->insert(['order_id' => $oid, 'material_name' => 'Test Twill', 'category' => 'Fabric', 'unit' => 'm', 'status' => 'pending', 'display_order' => 0, 'rec_source' => 'catalog_default', 'created_at' => now(), 'updated_at' => now()]);

@@ -50,7 +50,7 @@ class SetOrderTest extends TestCase
 
     private function body(int $validationId, int $top = 100, int $bottom = 100): array
     {
-        return ['reference_validation_id' => $validationId, 'size_matrix' => json_encode(['top' => ['M' => $top], 'bottom' => ['L' => $bottom]])];
+        return ['reference_validation_id' => $validationId, 'size_matrix' => json_encode(['top' => ['M' => $top], 'bottom' => ['L' => $bottom]]), 'delivery_address' => 'Calamba, Laguna'];
     }
 
     public function test_accepted_reference_creates_one_order_with_two_matrices(): void

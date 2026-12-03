@@ -73,6 +73,7 @@ class OrderLifecycleTest extends TestCase
             'reference_validation_id' => $this->reference(),
             'size_matrix' => $this->matrix(),
             'color' => 'Navy',
+            'delivery_address' => 'Calamba, Laguna',
             'client_design_notes' => 'School Uniform uniform. Polo Shirt style. Primary color: Navy.',
             'studio_config' => json_encode($this->studioConfig()),
             'design_preview_file' => UploadedFile::fake()->image('design.png', 40, 40),
@@ -94,7 +95,7 @@ class OrderLifecycleTest extends TestCase
 
         $detail = $this->getJson("/api/customer/orders/{$id}")->assertOk();
         $cfg = $detail->json('order.studio_config');
-        $this->assertSame('Polo Shirt', $cfg['garment']);
+        $this->assertSame('Scrub Top', $cfg['garment'], 'the garment comes from the validated reference, not from the posted config');
         $this->assertSame('#1e3a5f', $cfg['colors']['body']);
         $this->assertSame('#c8a96e', $cfg['colors']['collar']);
         $this->assertSame('FRONT-MARK', $cfg['frontOverlays'][0]['text']);
