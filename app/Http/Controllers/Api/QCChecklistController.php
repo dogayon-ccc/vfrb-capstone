@@ -9,9 +9,9 @@
 //     passed (tinyint default 0),
 //     notes, items_checked, items_passed, items_failed, checked_at
 //
-// 80/20 RULE (from Ma'am Fe interview — hard requirement):
-//   items_passed / items_checked >= 0.80 → passed = 1
-//   If all boolean checks (stitching_ok, color_ok, etc.) are 1 → also passed
+// QC RULE (VFRB confirmed Dec 2026): every piece is inspected. A batch passes only when no piece failed and every
+//   check (stitching, colour, size/fit, labels, finish, buttons) is ok. A measurement more than 1 inch off spec fails
+//   the piece: it is redone and inspected again. The order leaves QC when all its pieces have passed.
 //
 // QCChecklist.jsx sends:
 //   { stitching_ok, color_ok, size_ok, label_ok, finish_ok, button_ok,
@@ -29,8 +29,9 @@ use Illuminate\Support\Facades\DB;
 
 class QCChecklistController extends Controller
 {
-    const QC_PASS_THRESHOLD = \App\Services\ProductionStageService::QC_PASS_THRESHOLD;
     // Inspection checks. button_ok is optional: left unanswered (no fasteners) it is stored NULL and does not block a pass; answered Fail it does.
+    const MEASURE_DEV_FIELDS = ['chest_dev_in' => 'Chest', 'length_dev_in' => 'Length', 'sleeve_dev_in' => 'Sleeve',
+                                'waist_dev_in' => 'Waist', 'shoulder_dev_in' => 'Shoulder'];
     const CHECK_LABELS = ['stitching_ok' => 'Stitching', 'color_ok' => 'Color match', 'size_ok' => 'Size / fit',
                           'label_ok' => 'Labels', 'finish_ok' => 'Finish', 'button_ok' => 'Buttons / zip'];
 
@@ -54,6 +55,8 @@ class QCChecklistController extends Controller
             'checklist'  => $checklist,
             'order_status' => $order->status,
             'qc_required'  => $order->qc_required,
+            'progress'     => \App\Services\ProductionStageService::qcProgress($orderId),
+            'tolerance_in' => \App\Services\ProductionStageService::QC_TOLERANCE_INCHES,
         ]);
     }
 
@@ -87,37 +90,65 @@ class QCChecklistController extends Controller
             'waist_cm'       => 'nullable|numeric|min:0',
             'shoulder_cm'    => 'nullable|numeric|min:0',
             'notes'          => 'nullable|string|max:1000',
+            // Signed deviation from the size spec, in inches (+ over, - under). Optional.
+            'chest_dev_in'    => 'nullable|numeric|between:-99,99',
+            'length_dev_in'   => 'nullable|numeric|between:-99,99',
+            'sleeve_dev_in'   => 'nullable|numeric|between:-99,99',
+            'waist_dev_in'    => 'nullable|numeric|between:-99,99',
+            'shoulder_dev_in' => 'nullable|numeric|between:-99,99',
         ]);
 
         $itemsChecked = (int) $request->input('items_checked');
         $itemsPassed  = (int) $request->input('items_passed',  0);
         $itemsFailed  = (int) $request->input('items_failed',  0);
 
-        // 80/20 rule: pass rate must be >= 80%
-        $passRate = $itemsChecked > 0 ? $itemsPassed / $itemsChecked : 0;
+        // 100% inspection: each inspected piece either passed or failed.
+        if ($itemsPassed + $itemsFailed !== $itemsChecked) {
+            return response()->json(['message' => 'Passed plus failed pieces must equal the pieces inspected.',
+                'errors' => ['items_checked' => ['Passed plus failed must equal inspected.']]], 422);
+        }
+        $passRate = $itemsPassed / $itemsChecked;
 
-        // BUG FIX (Aug 29 2026, confirmed by direct code read, not narrative):
-        // button_ok was validated above and stored below, but never included
-        // in this array — meaning it had zero effect on whether QC actually
-        // passed. A checker could leave "button" failed and QC would still
-        // pass on the other 5 checks + pass rate. Adding it here is the
-        // actual fix; the DB write below already had the column right.
+        // A measurement more than the tolerance off spec fails the size check; the piece is redone.
+        $tol = \App\Services\ProductionStageService::QC_TOLERANCE_INCHES;
+        $overTolerance = [];
+        foreach (self::MEASURE_DEV_FIELDS as $field => $label) {
+            $dev = $request->input($field);
+            if ($dev !== null && $dev !== '' && abs((float) $dev) > $tol) {
+                $overTolerance[] = $label . ' ' . ((float) $dev > 0 ? '+' : '') . round((float) $dev, 2) . ' in';
+            }
+        }
+        $sizeOk = $request->boolean('size_ok', false) && ! $overTolerance;
+
+        // button_ok is optional: unanswered (no fasteners) it is stored NULL and does not block.
         $boolChecks = [
             $request->boolean('stitching_ok', false),
             $request->boolean('color_ok',     false),
-            $request->boolean('size_ok',      false),
+            $sizeOk,
             $request->boolean('label_ok',     false),
             $request->boolean('finish_ok',    false),
             $request->input('button_ok') === null ? true : $request->boolean('button_ok'),
         ];
-        $allBoolsPassed = !in_array(false, $boolChecks, true);
-        $failedChecks   = array_keys(array_filter(self::CHECK_LABELS, fn ($label, $key) => !($key === 'button_ok' && $request->input($key) === null) && !$request->boolean($key, false), ARRAY_FILTER_USE_BOTH));
+        $allBoolsPassed = ! in_array(false, $boolChecks, true);
+        $failedChecks   = array_keys(array_filter(self::CHECK_LABELS, fn ($label, $key) => ! ($key === 'button_ok' && $request->input($key) === null)
+            && ! ($key === 'size_ok' ? $sizeOk : $request->boolean($key, false)), ARRAY_FILTER_USE_BOTH));
 
-        $passed = ($passRate >= self::QC_PASS_THRESHOLD && $allBoolsPassed) ? 1 : 0;
+        $passed = ($itemsFailed === 0 && $allBoolsPassed) ? 1 : 0;
+
+        $notes = $request->input('notes');
+        if ($request->filled('chest_dev_in') || $request->filled('length_dev_in') || $request->filled('sleeve_dev_in') || $request->filled('waist_dev_in') || $request->filled('shoulder_dev_in')) {
+            $devs = [];
+            foreach (self::MEASURE_DEV_FIELDS as $field => $label) {
+                if ($request->input($field) !== null && $request->input($field) !== '') {
+                    $devs[] = $label . ' ' . ((float) $request->input($field) > 0 ? '+' : '') . round((float) $request->input($field), 2);
+                }
+            }
+            $notes = trim(($notes ? $notes . "\n" : '') . 'Measurement deviation (in): ' . implode(', ', $devs) . '.');
+        }
 
         // Stage check, insert and qc_passed_at under one order-row lock, so a stage change cannot slip between them.
         // Only at the QC stage; an early pass would otherwise release the QC hold later (qcBlocked reads the latest checklist).
-        $saved = DB::transaction(function () use ($request, $orderId, $passed, $itemsChecked, $itemsPassed, $itemsFailed) {
+        $saved = DB::transaction(function () use ($request, $orderId, $passed, $itemsChecked, $itemsPassed, $itemsFailed, $sizeOk, $notes) {
             $order = DB::table('orders')->where('order_id', $orderId)->lockForUpdate()->first();
             if (!$order) {
                 return response()->json(['message' => 'Order not found.'], 404);
@@ -136,7 +167,7 @@ class QCChecklistController extends Controller
                 'shoulder_cm'  => $request->input('shoulder_cm'),
                 'stitching_ok' => $request->boolean('stitching_ok', false) ? 1 : 0,
                 'color_ok'     => $request->boolean('color_ok',     false) ? 1 : 0,
-                'size_ok'      => $request->boolean('size_ok',      false) ? 1 : 0,
+                'size_ok'      => $sizeOk ? 1 : 0,
                 'label_ok'     => $request->boolean('label_ok',     false) ? 1 : 0,
                 'finish_ok'    => $request->boolean('finish_ok',    false) ? 1 : 0,
                 'button_ok'    => $request->input('button_ok') === null ? null : ($request->boolean('button_ok') ? 1 : 0),
@@ -144,13 +175,13 @@ class QCChecklistController extends Controller
                 'items_checked'=> $itemsChecked,
                 'items_passed' => $itemsPassed,
                 'items_failed' => $itemsFailed,
-                'notes'        => $request->input('notes'),
+                'notes'        => $notes,
                 'checked_at'   => now(),
                 'created_at'   => now(),
                 'updated_at'   => now(),
             ], 'check_id');
 
-            if ($passed) {
+            if ($passed && \App\Services\ProductionStageService::qcProgress($orderId)['remaining'] === 0) {
                 DB::table('orders')
                     ->where('order_id', $orderId)
                     ->update(['qc_passed_at' => now(), 'updated_at' => now()]);
@@ -165,11 +196,10 @@ class QCChecklistController extends Controller
 
         $checklist = DB::table('qc_checklists')->where('check_id', $id)->first();
 
-        // QC result to managers: in-app (existing 'order_update' type) and by email.
-        $pct = round($passRate * 100, 1);
+        $progress = \App\Services\ProductionStageService::qcProgress($orderId);
         $qcMessage = $passed
-            ? "QC passed on order #{$orderId} ({$itemsPassed}/{$itemsChecked} pieces, {$pct}%)."
-            : "QC not passed on order #{$orderId} ({$pct}%, {$itemsFailed} failed). Corrections needed before pressing.";
+            ? "QC batch passed on order #{$orderId} ({$itemsPassed}/{$itemsChecked} pieces). {$progress['passed']}/{$progress['required']} pieces inspected and passed."
+            : "QC found problems on order #{$orderId}: {$itemsFailed} piece(s) to redo. {$progress['remaining']} piece(s) still need to pass inspection.";
         $managerIds = DB::table('model_has_roles')->join('roles', 'model_has_roles.role_id', '=', 'roles.id')
             ->where('roles.name', 'manager')->pluck('model_has_roles.model_id');
         $now = now();
@@ -180,23 +210,33 @@ class QCChecklistController extends Controller
             ]);
         }
         \App\Support\EmailNotify::users($managerIds, new \App\Notifications\PortalMailNotification(
-            ($passed ? 'QC passed' : 'QC not passed') . " on order #{$orderId}", [$qcMessage], 'Open order', "/admin/orders/{$orderId}"));
+            ($passed ? 'QC batch passed' : 'QC rework needed') . " on order #{$orderId}", [$qcMessage], 'Open order', "/admin/orders/{$orderId}"));
 
         // A pass after every QC piece was logged moves the order to Pressing now (no dummy re-log needed).
         $release = $passed ? (new \App\Services\ProductionStageService())->releaseQcHold($orderId) : ['advanced' => false, 'new_stage' => $order->status, 'message' => null];
         $checklist->checked_by_name = Auth::user()?->name;
 
+        $rework = $failedChecks ? ': ' . implode(', ', array_map(fn ($k) => self::CHECK_LABELS[$k], $failedChecks)) . ' failed' : '';
+        if ($overTolerance) {
+            $rework .= ($rework ? '. ' : ': ') . 'Over the ' . $tol . ' inch tolerance (' . implode(', ', $overTolerance) . ')';
+        }
+
         return response()->json([
-            'checklist' => $checklist,
-            'passed'    => (bool) $passed,
-            'pass_rate' => round($passRate * 100, 1),
-            'advanced'  => $release['advanced'],
-            'new_stage' => $release['new_stage'],
-            'message'   => $passed
-                ? ($release['message'] ?? "QC passed ({$itemsPassed}/{$itemsChecked} pieces, " . round($passRate * 100) . "%). The order moves to Pressing once all QC pieces are logged.")
-                : ($passRate < self::QC_PASS_THRESHOLD
-                    ? "QC not passed. Pass rate " . round($passRate * 100, 1) . "% (need " . (self::QC_PASS_THRESHOLD * 100) . "%). Correct failing pieces and resubmit."
-                    : 'QC not passed: ' . implode(', ', array_map(fn ($k) => self::CHECK_LABELS[$k], $failedChecks)) . ' failed. Correct them and resubmit.'),
+            'checklist'        => $checklist,
+            'passed'           => (bool) $passed,
+            'pass_rate'        => round($passRate * 100, 1),
+            'qc_complete'      => $progress['remaining'] === 0,
+            'pieces_passed'    => $progress['passed'],
+            'pieces_required'  => $progress['required'],
+            'pieces_remaining' => $progress['remaining'],
+            'over_tolerance'   => $overTolerance,
+            'advanced'         => $release['advanced'],
+            'new_stage'        => $release['new_stage'],
+            'message'          => $passed
+                ? ($release['message'] ?? ($progress['remaining'] === 0
+                    ? 'QC passed on every piece. The order moves to Pressing once all QC pieces are logged.'
+                    : "Batch passed. {$progress['remaining']} piece(s) still need inspection."))
+                : "Rework needed{$rework}. Redo the failed pieces and inspect them again.",
         ], 201);
     }
 

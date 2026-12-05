@@ -25,7 +25,7 @@
 //   When SUM(qty_completed for this order+stage in order_production_tracking) >= quantity_ordered
 //   → UPDATE orders.status to the next stage
 //   → Fire notifications to customer + all managers
-//   Exception: QC → Pressing is BLOCKED unless qc_checklists.passed = 1 (80/20 rule)
+//   Exception: QC → Pressing is BLOCKED unless qc_checklists.passed = 1 (every piece inspected)
 //
 // KEY DESIGN:
 //   - Real output logging goes through OutputLogController::store(), which
@@ -72,7 +72,6 @@ class ProductionController extends Controller
         'packing' => 'for_delivery',
     ];
 
-    // QC pass threshold (80% per master prompt interview)
 
     // ── GET /api/admin/orders/{id}/production ─────────────────────────────────
     // Returns per-stage aggregate data for ProductionTracking.jsx pipeline display.

@@ -70,8 +70,8 @@ class AutomationAlertsTest extends TestCase
         $this->postJson("/api/admin/orders/{$fail}/qc", $checks + ['items_checked' => 10, 'items_passed' => 5, 'items_failed' => 5])->assertCreated();
 
         $msg = fn (int $id) => DB::table('notifications')->where(['type' => 'order_update', 'order_id' => $id, 'user_id' => 1])->value('message');
-        $this->assertStringStartsWith("QC passed on order #{$pass}", $msg($pass));
-        $this->assertStringStartsWith("QC not passed on order #{$fail}", $msg($fail));
+        $this->assertStringStartsWith("QC batch passed on order #{$pass}", $msg($pass));
+        $this->assertStringStartsWith("QC found problems on order #{$fail}", $msg($fail));
         $this->assertFalse(DB::table('notifications')->whereIn('order_id', [$pass, $fail])->where('user_id', 5)->exists());
     }
 

@@ -27,7 +27,7 @@
 //                               qty_completed, updated_by, notes
 //   daily_output_logs:         total_output is GENERATED — never insert it
 //   qc_checklists:             the latest row's passed flag clears the gate (set by QCChecklistController:
-//                               80% of the sample AND every required check passes)
+//                               the batch is clean) and every piece must have passed inspection (see qcProgress())
 //   material_recommendations:  actual_qty_issued, issued_at — written here.
 //                               actual_qty_issued = fabric consumption staff
 //                               enter at Pattern (marker/yield is worked out
@@ -76,7 +76,8 @@ class ProductionStageService
         'packing' => 'for_delivery', // automatic once packed_total == ordered; admin then marks delivered (completed)
     ];
 
-    const QC_PASS_THRESHOLD = 0.80;
+    // QC is 100% inspection (VFRB confirmed, Dec 2026): every piece is checked; a piece more than this many inches off spec is redone.
+    const QC_TOLERANCE_INCHES = 1.0;
 
     // daily_output_logs size columns, as qty_{col}.
     const SIZE_COLS = ['xs', 's', 'm', 'l', 'xl', 'xxl', 'xxxl', 'custom'];
@@ -105,7 +106,7 @@ class ProductionStageService
      *                                  on this call and the order has accepted+linked
      *                                  recommendations but this array doesn't cover all of them,
      *                                  the STAGE ADVANCE (and the deduction) is held — same
-     *                                  gating pattern as the QC 80/20 check — while the output
+     *                                  gating pattern as the QC check — while the output
      *                                  log itself still commits, since the physical count staff
      *                                  just reported is real regardless of whether the
      *                                  inventory paperwork is finished yet.
@@ -299,7 +300,7 @@ class ProductionStageService
                 if ($stage === 'qc') {
                     $qcBlocked = self::qcBlocked($order);
                     if ($qcBlocked) {
-                        $message = 'QC complete but checklist not passed (80% rule). Fix failing items before advancing to Pressing.';
+                        $message = 'QC logged, but not every piece has passed inspection yet. Redo the failed pieces and inspect them again before Pressing.';
                     }
                 }
 
@@ -650,8 +651,21 @@ class ProductionStageService
         return $po ? "Cutting is on hold: the fabric colour on PO {$po} did not match. A manager must confirm the colour first." : null;
     }
 
+    // Pieces that have passed inspection so far, against the pieces the order needs. Re-inspections of redone pieces
+    // add to the total; a batch with any failed check (stitching, colour, size, labels, finish, buttons) counts nothing.
+    public static function qcProgress(int $orderId): array
+    {
+        $passed = (int) DB::table('qc_checklists')->where('order_id', $orderId)
+            ->where('stitching_ok', 1)->where('color_ok', 1)->where('size_ok', 1)->where('label_ok', 1)->where('finish_ok', 1)
+            ->where(fn ($q) => $q->whereNull('button_ok')->orWhere('button_ok', 1))
+            ->sum('items_passed');
+        $required = self::physicalPieces($orderId);
+
+        return ['passed' => $passed, 'required' => $required, 'remaining' => max(0, $required - $passed)];
+    }
+
     // Shared by logOutput() and ProductionController's manager override. Blocked unless QC is not required for the
-    // order or its latest checklist passed (QCChecklistController sets passed: 80% of the sample AND every required check).
+    // order, or the latest inspection batch is clean and every piece has passed inspection.
     public static function qcBlocked(object $order): bool
     {
         if (! $order->qc_required) {
@@ -659,7 +673,7 @@ class ProductionStageService
         }
         $latest = DB::table('qc_checklists')->where('order_id', $order->order_id)->orderByDesc('checked_at')->orderByDesc('check_id')->first();
 
-        return ! ($latest && $latest->passed);
+        return ! ($latest && $latest->passed && self::qcProgress((int) $order->order_id)['remaining'] === 0);
     }
 
     // A passing checklist submitted after every QC piece was already logged releases the held advance to Pressing,
