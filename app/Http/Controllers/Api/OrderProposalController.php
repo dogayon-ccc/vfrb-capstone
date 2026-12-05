@@ -99,13 +99,17 @@ class OrderProposalController extends Controller
             return response()->json(['message' => "Order #{$id} changed while you were writing the proposal (the customer may have just accepted). Reload the order."], 422);
         }
 
-        $this->notifyCustomer($order->user_id, $id, "VFRB sent a proposal for order #{$id}: delivery by {$promised}. Please accept or decline.");
-        EmailNotify::users([$order->user_id], new PortalMailNotification(
-            "Proposal for your VFRB order #{$id}",
-            ["Promised delivery date: {$promised}", "Note from VFRB: {$request->input('proposal_note')}", 'Please accept or decline the proposal in the portal.'],
-            'Review proposal', "/orders/{$id}"));
-
-        Cache::forget('dashboard_stats');
+        // The proposal is already committed; a notification or cache failure must not report it as unsent.
+        try {
+            $this->notifyCustomer($order->user_id, $id, "VFRB sent a proposal for order #{$id}: delivery by {$promised}. Please accept or decline.");
+            EmailNotify::users([$order->user_id], new PortalMailNotification(
+                "Proposal for your VFRB order #{$id}",
+                ["Promised delivery date: {$promised}", "Note from VFRB: {$request->input('proposal_note')}", 'Please accept or decline the proposal in the portal.'],
+                'Review proposal', "/orders/{$id}"));
+            Cache::forget('dashboard_stats');
+        } catch (\Throwable $e) {
+            report($e);
+        }
 
         return response()->json(['message' => "Proposal sent for order #{$id}.", 'order' => DB::table('orders')->where('order_id', $id)->first()]);
     }

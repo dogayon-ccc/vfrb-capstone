@@ -58,6 +58,7 @@ class OutputLogController extends Controller
             'qty_xxxl'         => 'nullable|integer|min:0',
             'qty_custom'       => 'nullable|integer|min:0',
             'notes'            => 'nullable|string|max:500',
+            'idempotency_key'  => 'nullable|string|max:64',
             // See ProductionController::logProgress() for the full comment
             // on why this is shape-only validation, not required_if.
             'material_actuals'               => 'nullable|array',
@@ -95,6 +96,13 @@ class OutputLogController extends Controller
         // authoritatively, under lock.
         // DailyOutputLog.jsx needs no changes — the request shape and this
         // response shape are both unchanged below.
+        // Opt-in double-submit guard: the same key from the same user within 2 minutes is logged once; a refused entry frees the key.
+        $idemKey = $request->input('idempotency_key');
+        $idemCache = $idemKey ? 'outlog:'.Auth::id().':'.$idemKey : null;
+        if ($idemCache && !\Illuminate\Support\Facades\Cache::add($idemCache, 1, 120)) {
+            return response()->json(['message' => 'This output entry was already submitted.', 'duplicate' => true], 409);
+        }
+
         $result = (new \App\Services\ProductionStageService())->logOutput(
             $request->order_id,
             $request->stage,
@@ -117,6 +125,7 @@ class OutputLogController extends Controller
         );
 
         if ($result['error']) {
+            if ($idemCache) \Illuminate\Support\Facades\Cache::forget($idemCache);
             // NOTE (correcting my own earlier comment in this exact spot):
             // the pre-merge code here DID already have a stage-mismatch
             // check (compared $order->status to $request->stage, returned
