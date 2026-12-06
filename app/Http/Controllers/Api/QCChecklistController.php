@@ -10,8 +10,9 @@
 //     notes, items_checked, items_passed, items_failed, checked_at
 //
 // QC RULE (VFRB confirmed Dec 2026): every piece is inspected. A batch passes only when no piece failed and every
-//   check (stitching, colour, size/fit, labels, finish, buttons) is ok. A measurement more than 1 inch off spec fails
-//   the piece: it is redone and inspected again. The order leaves QC when all its pieces have passed.
+//   check (stitching, colour, size/fit, labels, finish, buttons) is ok. A measurement more than 1 inch off spec (either
+//   direction) fails the piece: it is redone and inspected again. Passing pieces in a batch always count. The order
+//   leaves QC when all its pieces have passed.
 //
 // QCChecklist.jsx sends:
 //   { stitching_ok, color_ok, size_ok, label_ok, finish_ok, button_ok,
@@ -133,6 +134,11 @@ class QCChecklistController extends Controller
         $failedChecks   = array_keys(array_filter(self::CHECK_LABELS, fn ($label, $key) => ! ($key === 'button_ok' && $request->input($key) === null)
             && ! ($key === 'size_ok' ? $sizeOk : $request->boolean($key, false)), ARRAY_FILTER_USE_BOTH));
 
+        // A failed check means at least one piece failed it. Passing pieces in the same batch still count.
+        if (! $allBoolsPassed && $itemsFailed < 1) {
+            return response()->json(['message' => 'A failed check or an over-tolerance measurement needs at least one failed piece. Count the pieces that failed.',
+                'errors' => ['items_failed' => ['Count at least one failed piece.']]], 422);
+        }
         $passed = ($itemsFailed === 0 && $allBoolsPassed) ? 1 : 0;
 
         $notes = $request->input('notes');
@@ -155,6 +161,13 @@ class QCChecklistController extends Controller
             }
             if ($order->status !== 'qc') {
                 return response()->json(['message' => "Order is at stage '{$order->status}', not 'qc'."], 422);
+            }
+
+            // Passed pieces can never exceed the pieces the order still needs: a piece is counted as passed once.
+            $before = \App\Services\ProductionStageService::qcProgress($orderId);
+            if ($itemsPassed > $before['remaining']) {
+                return response()->json(['message' => "Only {$before['remaining']} piece(s) still need to pass inspection; {$itemsPassed} were counted as passed.",
+                    'errors' => ['items_passed' => ['More pieces passed than the order has left to inspect.']]], 422);
             }
 
             $id = DB::table('qc_checklists')->insertGetId([
@@ -229,6 +242,7 @@ class QCChecklistController extends Controller
             'pieces_passed'    => $progress['passed'],
             'pieces_required'  => $progress['required'],
             'pieces_remaining' => $progress['remaining'],
+            'pieces_failed_total' => $progress['failed_total'],
             'over_tolerance'   => $overTolerance,
             'advanced'         => $release['advanced'],
             'new_stage'        => $release['new_stage'],

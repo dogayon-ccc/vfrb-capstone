@@ -124,6 +124,10 @@ class ProductionController extends Controller
                 'pct' => $pct,
                 'is_current' => $order->status === $stage,
                 'tracking_id' => $row->tracking_id ?? null,
+                'released' => ProductionStageService::stageReleased($order, $stage),
+                'available' => $order->status === $stage
+                    ? max(0, (int) $qtyTarget - (int) $qtyCompleted)
+                    : (ProductionStageService::overlapAvailable($order, $stage) ?? 0),
             ];
         }
 

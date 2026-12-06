@@ -162,13 +162,18 @@ class ProductionStageService
             if (! $order) {
                 return ['error' => true, 'status' => 404, 'message' => 'Order not found.', 'current_stage' => null];
             }
+            // A later stage may work on pieces the stage before it has already released (partial handoff).
+            $overlapLeft = null;
             if ($order->status !== $stage) {
-                return [
-                    'error' => true,
-                    'status' => 422,
-                    'message' => "Order is at stage '{$order->status}', not '{$stage}'.",
-                    'current_stage' => $order->status,
-                ];
+                $overlapLeft = self::overlapAvailable($order, $stage);
+                if (! $overlapLeft) {
+                    return [
+                        'error' => true,
+                        'status' => 422,
+                        'message' => "Order is at stage '{$order->status}', not '{$stage}'.",
+                        'current_stage' => $order->status,
+                    ];
+                }
             }
 
             // Tracking row read under lock before any write, so a resubmit can't push a stage past its target.
@@ -194,6 +199,18 @@ class ProductionStageService
                     'status' => 422,
                     'message' => "{$label} is at {$done}/{$qtyTarget}; only {$left} more piece".($left === 1 ? '' : 's').' can be logged.',
                     'current_stage' => $order->status,
+                ];
+            }
+
+            if ($overlapLeft !== null && $thisBatch > $overlapLeft) {
+                $up = self::stageLabel(self::productionStages()[array_search($stage, self::productionStages(), true) - 1]);
+
+                return [
+                    'error' => true,
+                    'status' => 422,
+                    'message' => "{$label} can only take {$overlapLeft} more piece".($overlapLeft === 1 ? '' : 's')." released by {$up}.",
+                    'current_stage' => $order->status,
+                    'released_left' => $overlapLeft,
                 ];
             }
 
@@ -296,7 +313,7 @@ class ProductionStageService
             if ($earlierOpen) {
                 $message = "{$label} is complete, but earlier stages are not: ".implode(', ', $earlierOpen).". The order stays at {$label}.";
             }
-            if ($newCompleted >= $qtyTarget && ! $earlierOpen) {
+            if ($newCompleted >= $qtyTarget && ! $earlierOpen && $order->status === $stage) {
                 if ($stage === 'qc') {
                     $qcBlocked = self::qcBlocked($order);
                     if ($qcBlocked) {
@@ -406,6 +423,51 @@ class ProductionStageService
         $pieces = (int) DB::table('measurements')->where('order_id', $orderId)->whereNotNull('piece')->sum('qty');
 
         return $pieces > 0 ? $pieces : (int) DB::table('orders')->where('order_id', $orderId)->value('quantity_ordered');
+    }
+
+    // Pieces the stage before $stage has handed over so far (partial handoff). Pattern has no upstream.
+    // Upstream that is complete but still held by a gate (pattern materials) releases nothing new; QC releases
+    // only the pieces that actually passed inspection.
+    public static function stageReleased(object $order, string $stage): int
+    {
+        $orderId = (int) $order->order_id;
+        $stages = self::productionStages();
+        $i = array_search($stage, $stages, true);
+        $total = self::physicalPieces($orderId);
+        if ($i === false || $i === 0) {
+            return $total;
+        }
+        $up = $stages[$i - 1];
+        $row = DB::table('order_production_tracking')->where(['order_id' => $orderId, 'stage' => $up])->first();
+        $upDone = (int) ($row->qty_completed ?? 0);
+        $upTarget = ($row->qty_target ?? 0) > 0 ? (int) $row->qty_target : $total;
+
+        $statusIdx = array_search($order->status, $stages, true);
+        if ($statusIdx !== false && $statusIdx > $i - 1) {
+            return $upTarget;
+        }
+        if ($up === 'qc' && $order->qc_required) {
+            return min($upDone, self::qcProgress($orderId)['passed']);
+        }
+        if ($upDone >= $upTarget && $order->status === $up) {
+            return (int) (DB::table('order_production_tracking')->where(['order_id' => $orderId, 'stage' => $stage])->value('qty_completed') ?? 0);
+        }
+
+        return min($upDone, $upTarget);
+    }
+
+    // Pieces $stage may still log ahead of the order's current stage; null when $stage is not a later stage.
+    public static function overlapAvailable(object $order, string $stage): ?int
+    {
+        $stages = self::productionStages();
+        $cur = array_search($order->status, $stages, true);
+        $to = array_search($stage, $stages, true);
+        if ($cur === false || $to === false || $to <= $cur) {
+            return null;
+        }
+        $done = (int) (DB::table('order_production_tracking')->where(['order_id' => $order->order_id, 'stage' => $stage])->value('qty_completed') ?? 0);
+
+        return max(0, self::stageReleased($order, $stage) - $done);
     }
 
     // Ordered pieces per size column from measurements (standard rows' qty; a custom-measurement row takes the rest
@@ -651,17 +713,15 @@ class ProductionStageService
         return $po ? "Cutting is on hold: the fabric colour on PO {$po} did not match. A manager must confirm the colour first." : null;
     }
 
-    // Pieces that have passed inspection so far, against the pieces the order needs. Re-inspections of redone pieces
-    // add to the total; a batch with any failed check (stitching, colour, size, labels, finish, buttons) counts nothing.
+    // Pieces that have passed inspection so far, against the pieces the order needs. Every checklist row counts the
+    // pieces that passed in it; failed pieces are recorded in items_failed and come back as a new, smaller batch.
     public static function qcProgress(int $orderId): array
     {
-        $passed = (int) DB::table('qc_checklists')->where('order_id', $orderId)
-            ->where('stitching_ok', 1)->where('color_ok', 1)->where('size_ok', 1)->where('label_ok', 1)->where('finish_ok', 1)
-            ->where(fn ($q) => $q->whereNull('button_ok')->orWhere('button_ok', 1))
-            ->sum('items_passed');
+        $passed = (int) DB::table('qc_checklists')->where('order_id', $orderId)->sum('items_passed');
+        $failed = (int) DB::table('qc_checklists')->where('order_id', $orderId)->sum('items_failed');
         $required = self::physicalPieces($orderId);
 
-        return ['passed' => $passed, 'required' => $required, 'remaining' => max(0, $required - $passed)];
+        return ['passed' => $passed, 'failed_total' => $failed, 'required' => $required, 'remaining' => max(0, $required - $passed)];
     }
 
     // Shared by logOutput() and ProductionController's manager override. Blocked unless QC is not required for the

@@ -76,7 +76,11 @@ trait FixtureActors
             'user_id' => $userId, 'garment_type' => $garment, 'color' => $color, 'quantity_ordered' => $qty, 'status' => $status,
             'order_type' => 'direct', 'design_id' => null, 'proposal_status' => null, 'agreed_total' => null, 'promised_date' => null,
             'down_payment_amount' => null, 'down_payment_received_at' => null, 'studio_config' => $studio ? json_encode($studio) : null,
-            'created_at' => now(), 'updated_at' => now(),
+            'target_delivery_date' => null, 'created_at' => now(), 'updated_at' => now(),
         ]);
+        // A test database restored from real data may already hold rows for this id; start from a clean order.
+        foreach (['order_production_tracking', 'daily_output_logs', 'qc_checklists', 'material_recommendations', 'measurements'] as $table) {
+            DB::table($table)->where('order_id', $id)->delete();
+        }
     }
 }
