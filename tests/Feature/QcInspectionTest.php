@@ -100,6 +100,14 @@ class QcInspectionTest extends TestCase
         $this->qc(20, 20)->assertCreated()->assertJson(['qc_complete' => true]);
     }
 
+    public function test_inspecting_again_after_every_piece_passed_says_qc_is_already_complete(): void
+    {
+        $this->qc(120, 120)->assertCreated()->assertJson(['qc_complete' => true]);
+        $this->qc(55, 55)->assertStatus(422)->assertJson(['qc_complete' => true])
+            ->assertJsonPath('message', fn ($m) => str_contains($m, 'already complete') && str_contains($m, '120'));
+        $this->assertSame(1, DB::table('qc_checklists')->where('order_id', 1)->count());
+    }
+
     public function test_exactly_one_inch_either_way_is_accepted(): void
     {
         $this->qc(60, 60, ['chest_dev_in' => 1.0, 'waist_dev_in' => -1.0])->assertCreated()->assertJson(['passed' => true, 'over_tolerance' => []]);

@@ -166,6 +166,12 @@ class QCChecklistController extends Controller
             // Passed pieces can never exceed the pieces the order still needs: a piece is counted as passed once.
             $before = \App\Services\ProductionStageService::qcProgress($orderId);
             if ($itemsPassed > $before['remaining']) {
+                if ($before['remaining'] === 0) {
+                    return response()->json(['message' => "QC is already complete: all {$before['required']} pieces have passed inspection, so there is nothing left to inspect on order #{$orderId}.",
+                        'qc_complete' => true,
+                        'errors' => ['items_passed' => ['Every piece on this order has already passed inspection.']]], 422);
+                }
+
                 return response()->json(['message' => "Only {$before['remaining']} piece(s) still need to pass inspection; {$itemsPassed} were counted as passed.",
                     'errors' => ['items_passed' => ['More pieces passed than the order has left to inspect.']]], 422);
             }
