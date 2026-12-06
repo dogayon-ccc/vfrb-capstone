@@ -103,26 +103,32 @@ class OutputLogController extends Controller
             return response()->json(['message' => 'This output entry was already submitted.', 'duplicate' => true], 409);
         }
 
-        $result = (new \App\Services\ProductionStageService())->logOutput(
-            $request->order_id,
-            $request->stage,
-            [
-                'qty_xs'     => $request->input('qty_xs',     0),
-                'qty_s'      => $request->input('qty_s',      0),
-                'qty_m'      => $request->input('qty_m',      0),
-                'qty_l'      => $request->input('qty_l',      0),
-                'qty_xl'     => $request->input('qty_xl',     0),
-                'qty_xxl'    => $request->input('qty_xxl',    0),
-                'qty_xxxl'   => $request->input('qty_xxxl',   0),
-                'qty_custom' => $request->input('qty_custom', 0),
-            ],
-            [
-                'staff_id'         => Auth::id(),
-                'log_date'         => $request->log_date,
-                'notes'            => $request->input('notes'),
-            ],
-            $request->input('material_actuals', [])
-        );
+        // A crash (not a refusal) must free the key too, or the retry is told it was already submitted.
+        try {
+            $result = (new \App\Services\ProductionStageService())->logOutput(
+                $request->order_id,
+                $request->stage,
+                [
+                    'qty_xs'     => $request->input('qty_xs',     0),
+                    'qty_s'      => $request->input('qty_s',      0),
+                    'qty_m'      => $request->input('qty_m',      0),
+                    'qty_l'      => $request->input('qty_l',      0),
+                    'qty_xl'     => $request->input('qty_xl',     0),
+                    'qty_xxl'    => $request->input('qty_xxl',    0),
+                    'qty_xxxl'   => $request->input('qty_xxxl',   0),
+                    'qty_custom' => $request->input('qty_custom', 0),
+                ],
+                [
+                    'staff_id'         => Auth::id(),
+                    'log_date'         => $request->log_date,
+                    'notes'            => $request->input('notes'),
+                ],
+                $request->input('material_actuals', [])
+            );
+        } catch (\Throwable $e) {
+            if ($idemCache) \Illuminate\Support\Facades\Cache::forget($idemCache);
+            throw $e;
+        }
 
         if ($result['error']) {
             if ($idemCache) \Illuminate\Support\Facades\Cache::forget($idemCache);

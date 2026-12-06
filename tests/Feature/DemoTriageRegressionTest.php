@@ -110,6 +110,27 @@ class DemoTriageRegressionTest extends TestCase
         $this->assertSame(10, (int) DB::table('order_production_tracking')->where(['order_id' => $id, 'stage' => 'pattern'])->value('qty_completed'));
     }
 
+    public function test_a_crashed_entry_frees_its_idempotency_key_so_the_retry_is_logged(): void
+    {
+        $id = $this->patternOrder();
+        $this->log($id)->assertCreated();
+        $armed = true;
+        $fired = false;
+        DB::listen(function ($q) use (&$armed, &$fired) {
+            if ($armed && str_starts_with(self::bare($q->sql), 'update order_production_tracking')) {
+                $fired = true;
+                throw new \RuntimeException('simulated failure');
+            }
+        });
+        $this->log($id, ['idempotency_key' => 'crash-1'])->assertStatus(500);
+        $armed = false;
+        $this->assertTrue($fired, 'the fault was never injected, so this test proved nothing');
+        $this->assertSame(1, DB::table('daily_output_logs')->where(['order_id' => $id, 'stage' => 'pattern'])->count());
+
+        $this->log($id, ['idempotency_key' => 'crash-1'])->assertCreated();
+        $this->assertSame(20, (int) DB::table('order_production_tracking')->where(['order_id' => $id, 'stage' => 'pattern'])->value('qty_completed'));
+    }
+
     public function test_a_failure_inside_the_log_transaction_leaves_no_partial_write(): void
     {
         $id = $this->patternOrder();
