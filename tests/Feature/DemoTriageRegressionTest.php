@@ -24,6 +24,12 @@ class DemoTriageRegressionTest extends TestCase
         $this->manager = User::find(1);
     }
 
+    // SQL with identifier quotes removed: PostgreSQL writes "table", MySQL writes `table`.
+    private static function bare(string $sql): string
+    {
+        return strtolower(trim(str_replace(['"', '`'], '', $sql)));
+    }
+
     private function pending(int $qty = 100): int
     {
         DB::table('orders')->where('order_id', 1)->update(['status' => 'pending', 'quantity_ordered' => $qty, 'proposal_status' => null, 'agreed_total' => null]);
@@ -50,8 +56,10 @@ class DemoTriageRegressionTest extends TestCase
     {
         $id = $this->pending();
         $armed = true;
-        DB::listen(function ($q) use (&$armed) {
-            if ($armed && str_starts_with(strtolower($q->sql), 'insert into "notifications"')) {
+        $fired = false;
+        DB::listen(function ($q) use (&$armed, &$fired) {
+            if ($armed && str_starts_with(self::bare($q->sql), 'insert into notifications')) {
+                $fired = true;
                 throw new \RuntimeException('simulated notification failure');
             }
         });
@@ -60,6 +68,7 @@ class DemoTriageRegressionTest extends TestCase
         ]);
         $armed = false;
 
+        $this->assertTrue($fired, 'the fault was never injected, so this test proved nothing');
         $r->assertOk();
         $row = DB::table('orders')->where('order_id', $id)->first();
         $this->assertSame('pending', $row->proposal_status);
@@ -106,13 +115,17 @@ class DemoTriageRegressionTest extends TestCase
         $id = $this->patternOrder();
         $this->log($id)->assertCreated();
         $armed = true;
-        DB::listen(function ($q) use (&$armed) {
-            if ($armed && str_starts_with(strtolower($q->sql), 'update "order_production_tracking"')) {
+        $fired = false;
+        DB::listen(function ($q) use (&$armed, &$fired) {
+            if ($armed && str_starts_with(self::bare($q->sql), 'update order_production_tracking')) {
+                $fired = true;
                 throw new \RuntimeException('simulated failure');
             }
         });
         $this->log($id)->assertStatus(500);
         $armed = false;
+
+        $this->assertTrue($fired, 'the fault was never injected, so this test proved nothing');
 
         $this->assertSame(1, DB::table('daily_output_logs')->where(['order_id' => $id, 'stage' => 'pattern'])->count());
         $this->assertSame(10, (int) DB::table('order_production_tracking')->where(['order_id' => $id, 'stage' => 'pattern'])->value('qty_completed'));
