@@ -22,7 +22,7 @@ class QcInspectionTest extends TestCase
         parent::setUp();
         $this->seedFixtureActors();
         DB::table('orders')->where('order_id', 1)->update(['status' => 'qc', 'quantity_ordered' => 120, 'qc_required' => 1, 'qc_passed_at' => null, 'down_payment_received_at' => now(), 'down_payment_amount' => 100]);
-        foreach (['qc_checklists', 'order_production_tracking', 'daily_output_logs', 'material_recommendations', 'measurements'] as $t) {
+        foreach (['qc_piece_results', 'qc_checklists', 'order_production_tracking', 'daily_output_logs', 'material_recommendations', 'measurements'] as $t) {
             DB::table($t)->where('order_id', 1)->delete();
         }
         $this->actingAs(User::find(1), 'sanctum');
@@ -172,5 +172,48 @@ class QcInspectionTest extends TestCase
     {
         DB::table('orders')->where('order_id', 1)->update(['qc_required' => 0]);
         $this->assertFalse($this->blocked());
+    }
+
+    public function test_a_piece_list_derives_the_batch_counts_and_stores_one_row_per_piece(): void
+    {
+        $this->postJson('/api/admin/orders/1/qc', array_merge(self::OK, ['stitching_ok' => false, 'pieces' => [
+            ['piece_no' => 1, 'result' => 'pass'], ['piece_no' => 2, 'result' => 'pass'], ['piece_no' => 3, 'result' => 'fail', 'defect_code' => 'stitching'],
+        ]]))->assertCreated()->assertJson(['passed' => false, 'pieces_passed' => 2, 'pieces_failed_total' => 1, 'pieces_to_redo' => [3]]);
+        $this->assertSame(3, DB::table('qc_piece_results')->where('order_id', 1)->count());
+        $this->assertSame('stitching', DB::table('qc_piece_results')->where(['order_id' => 1, 'piece_no' => 3])->value('defect_code'));
+    }
+
+    public function test_a_failed_piece_is_retested_as_a_new_row_and_leaves_the_redo_list(): void
+    {
+        $this->postJson('/api/admin/orders/1/qc', array_merge(self::OK, ['stitching_ok' => false, 'pieces' => [
+            ['piece_no' => 1, 'result' => 'pass'], ['piece_no' => 2, 'result' => 'fail', 'defect_code' => 'stitching'],
+        ]]))->assertCreated();
+        $this->postJson('/api/admin/orders/1/qc', self::OK + ['pieces' => [['piece_no' => 2, 'result' => 'pass']]])
+            ->assertCreated()->assertJson(['pieces_to_redo' => [], 'pieces_passed' => 2]);
+        $this->assertSame(2, DB::table('qc_piece_results')->where(['order_id' => 1, 'piece_no' => 2])->count());
+    }
+
+    public function test_a_piece_that_passed_cannot_be_inspected_again_and_nothing_is_stored(): void
+    {
+        $this->postJson('/api/admin/orders/1/qc', self::OK + ['pieces' => [['piece_no' => 5, 'result' => 'pass']]])->assertCreated();
+        $this->postJson('/api/admin/orders/1/qc', self::OK + ['pieces' => [['piece_no' => 5, 'result' => 'pass']]])->assertStatus(422);
+        $this->assertSame(1, DB::table('qc_checklists')->where('order_id', 1)->count());
+        $this->assertSame(1, DB::table('qc_piece_results')->where('order_id', 1)->count());
+    }
+
+    public function test_piece_numbers_must_exist_and_be_unique_in_the_batch(): void
+    {
+        $this->postJson('/api/admin/orders/1/qc', self::OK + ['pieces' => [['piece_no' => 121, 'result' => 'pass']]])->assertStatus(422);
+        $this->postJson('/api/admin/orders/1/qc', self::OK + ['pieces' => [['piece_no' => 4, 'result' => 'pass'], ['piece_no' => 4, 'result' => 'pass']]])->assertStatus(422);
+        $this->postJson('/api/admin/orders/1/qc', self::OK + ['pieces' => [['piece_no' => 4, 'result' => 'pass']], 'items_checked' => 2, 'items_passed' => 2, 'items_failed' => 0])->assertStatus(422);
+        $this->assertSame(0, DB::table('qc_checklists')->where('order_id', 1)->count());
+        $this->assertSame(0, DB::table('qc_piece_results')->where('order_id', 1)->count());
+    }
+
+    public function test_batches_without_a_piece_list_still_work_and_the_show_endpoint_lists_the_redo_pieces(): void
+    {
+        $this->qc(60, 60)->assertCreated();
+        $this->assertSame(0, DB::table('qc_piece_results')->where('order_id', 1)->count());
+        $this->getJson('/api/admin/orders/1/qc')->assertOk()->assertJson(['pieces_to_redo' => []])->assertJsonPath('defect_codes.0', 'stitching');
     }
 }

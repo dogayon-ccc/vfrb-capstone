@@ -18,7 +18,7 @@ class NewTablesHaveRlsTest extends TestCase
         }
         $this->assertTestDatabase();
 
-        foreach (['material_spec_requirements', 'reference_validations', 'approved_set_pairs'] as $table) {
+        foreach (['material_spec_requirements', 'reference_validations', 'approved_set_pairs', 'qc_piece_results'] as $table) {
             $this->assertTrue(
                 (bool) DB::selectOne('SELECT relrowsecurity AS on_ FROM pg_class WHERE oid = to_regclass(?)', ["public.{$table}"])->on_,
                 "{$table} must have row-level security enabled."

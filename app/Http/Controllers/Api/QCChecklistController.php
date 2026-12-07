@@ -57,15 +57,58 @@ class QCChecklistController extends Controller
             'order_status' => $order->status,
             'qc_required'  => $order->qc_required,
             'progress'     => \App\Services\ProductionStageService::qcProgress($orderId),
+            'pieces_to_redo' => self::failedPieceNumbers($orderId),
+            'defect_codes' => self::DEFECT_CODES,
             'tolerance_in' => \App\Services\ProductionStageService::QC_TOLERANCE_INCHES,
         ]);
+    }
+
+    public const DEFECT_CODES = ['stitching', 'color', 'size', 'label', 'finish', 'button', 'other'];
+
+    // Newest result per tracked piece: [piece_no => 'pass'|'fail']. Batches sent without a piece list are not in here.
+    private static function latestPieceResults(int $orderId): array
+    {
+        $out = [];
+        foreach (DB::table('qc_piece_results')->where('order_id', $orderId)->orderBy('id')->get(['piece_no', 'result']) as $r) {
+            $out[(int) $r->piece_no] = $r->result;
+        }
+
+        return $out;
+    }
+
+    private static function passedPieceNumbers(int $orderId): array
+    {
+        return array_keys(array_filter(self::latestPieceResults($orderId), fn ($r) => $r === 'pass'));
+    }
+
+    // Tracked pieces whose newest result is a fail: the pieces waiting for rework and re-inspection.
+    private static function failedPieceNumbers(int $orderId): array
+    {
+        $nos = array_keys(array_filter(self::latestPieceResults($orderId), fn ($r) => $r === 'fail'));
+        sort($nos);
+
+        return $nos;
     }
 
     // ── POST /api/admin/orders/{orderId}/qc ───────────────────────────────────
     // QCChecklist.jsx submits the checklist
     public function store(Request $request, int $orderId)
     {
+        // Optional per-piece list. When sent, the batch counts come from it and any counts also sent must agree.
+        $pieces = $request->input('pieces');
+        if (is_array($pieces) && $pieces) {
+            $derivedPassed = count(array_filter($pieces, fn ($p) => is_array($p) && ($p['result'] ?? null) === 'pass'));
+            $request->merge(array_filter([
+                'items_checked' => $request->input('items_checked', count($pieces)),
+                'items_passed'  => $request->input('items_passed', $derivedPassed),
+                'items_failed'  => $request->input('items_failed', count($pieces) - $derivedPassed),
+            ], fn ($v) => $v !== null));
+        }
         $request->validate([
+            'pieces'               => 'nullable|array|min:1|max:500',
+            'pieces.*.piece_no'    => 'required|integer|min:1',
+            'pieces.*.result'      => 'required|in:pass,fail',
+            'pieces.*.defect_code' => 'nullable|in:'.implode(',', self::DEFECT_CODES),
             'items_checked'  => 'required|integer|min:1',
             // Passed and failed each fit within the sample; their sum must equal it (checked below).
             'items_passed'   => 'required|integer|min:0|lte:items_checked',
@@ -100,6 +143,20 @@ class QCChecklistController extends Controller
                 'errors' => ['items_checked' => ['Passed plus failed must equal inspected.']]], 422);
         }
         $passRate = $itemsPassed / $itemsChecked;
+
+        $pieceRows = is_array($pieces) ? array_values($pieces) : [];
+        if ($pieceRows) {
+            $nos = array_map(fn ($p) => (int) $p['piece_no'], $pieceRows);
+            $pcsPass = count(array_filter($pieceRows, fn ($p) => $p['result'] === 'pass'));
+            if (count($pieceRows) !== $itemsChecked || $pcsPass !== $itemsPassed || count($pieceRows) - $pcsPass !== $itemsFailed) {
+                return response()->json(['message' => 'The piece list does not match the batch counts.',
+                    'errors' => ['pieces' => ['The listed pieces must match items_checked, items_passed and items_failed.']]], 422);
+            }
+            if (count(array_unique($nos)) !== count($nos)) {
+                return response()->json(['message' => 'A piece can appear only once in a batch.',
+                    'errors' => ['pieces' => ['Duplicate piece numbers in this batch.']]], 422);
+            }
+        }
 
         // A measurement more than the tolerance off spec fails the size check; the piece is redone.
         $tol = \App\Services\ProductionStageService::QC_TOLERANCE_INCHES;
@@ -145,7 +202,7 @@ class QCChecklistController extends Controller
 
         // Stage check, insert and qc_passed_at under one order-row lock, so a stage change cannot slip between them.
         // Only at the QC stage; an early pass would otherwise release the QC hold later (qcBlocked reads the latest checklist).
-        $saved = DB::transaction(function () use ($request, $orderId, $passed, $itemsChecked, $itemsPassed, $itemsFailed, $sizeOk, $notes) {
+        $saved = DB::transaction(function () use ($request, $orderId, $passed, $itemsChecked, $itemsPassed, $itemsFailed, $sizeOk, $notes, $pieceRows) {
             $order = DB::table('orders')->where('order_id', $orderId)->lockForUpdate()->first();
             if (!$order) {
                 return response()->json(['message' => 'Order not found.'], 404);
@@ -165,6 +222,20 @@ class QCChecklistController extends Controller
 
                 return response()->json(['message' => "Only {$before['remaining']} piece(s) still need to pass inspection; {$itemsPassed} were counted as passed.",
                     'errors' => ['items_passed' => ['More pieces passed than the order has left to inspect.']]], 422);
+            }
+
+            if ($pieceRows) {
+                $beyond = array_values(array_filter(array_map(fn ($p) => (int) $p['piece_no'], $pieceRows), fn ($n) => $n > $before['required']));
+                if ($beyond) {
+                    return response()->json(['message' => "Order #{$orderId} has {$before['required']} piece(s); piece {$beyond[0]} does not exist.",
+                        'errors' => ['pieces' => ['Piece number is higher than the pieces on this order.']]], 422);
+                }
+                $done = self::passedPieceNumbers($orderId);
+                $again = array_values(array_intersect(array_map(fn ($p) => (int) $p['piece_no'], $pieceRows), $done));
+                if ($again) {
+                    return response()->json(['message' => "Piece {$again[0]} already passed inspection and cannot be inspected again.",
+                        'errors' => ['pieces' => ['A piece that passed is final.']]], 422);
+                }
             }
 
             $id = DB::table('qc_checklists')->insertGetId([
@@ -190,6 +261,14 @@ class QCChecklistController extends Controller
                 'created_at'   => now(),
                 'updated_at'   => now(),
             ], 'check_id');
+
+            if ($pieceRows) {
+                $now = now();
+                DB::table('qc_piece_results')->insert(array_map(fn ($p) => [
+                    'check_id' => $id, 'order_id' => $orderId, 'piece_no' => (int) $p['piece_no'], 'result' => $p['result'],
+                    'defect_code' => $p['result'] === 'fail' ? ($p['defect_code'] ?? null) : null, 'created_at' => $now, 'updated_at' => $now,
+                ], $pieceRows));
+            }
 
             if ($passed && \App\Services\ProductionStageService::qcProgress($orderId)['remaining'] === 0) {
                 DB::table('orders')
@@ -240,6 +319,7 @@ class QCChecklistController extends Controller
             'pieces_required'  => $progress['required'],
             'pieces_remaining' => $progress['remaining'],
             'pieces_failed_total' => $progress['failed_total'],
+            'pieces_to_redo'   => self::failedPieceNumbers($orderId),
             'over_tolerance'   => $overTolerance,
             'advanced'         => $release['advanced'],
             'new_stage'        => $release['new_stage'],
