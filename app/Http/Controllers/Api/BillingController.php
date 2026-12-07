@@ -59,13 +59,14 @@ class BillingController extends Controller
     public function markPaid(Request $request, int $id)
     {
         $data = $request->validate([
-            'payment_method' => 'required|in:cash,gcash,ewallet,bank_transfer',
+            'payment_method' => 'required|in:bank_transfer',
+            'bank' => 'required|in:'.implode(',', BillingService::BANKS),
             'reference_no' => 'nullable|string|max:50',
             'notes' => 'nullable|string|max:1000',
         ]);
 
         $invoice = Invoice::findOrFail($id);
-        $result = $this->billing->markPaid($invoice, Auth::id(), $data['payment_method'], $data['reference_no'] ?? null, $data['notes'] ?? null);
+        $result = $this->billing->markPaid($invoice, Auth::id(), $data['payment_method'], $data['reference_no'] ?? null, $data['notes'] ?? null, $data['bank']);
         if (isset($result['error'])) {
             return response()->json(['message' => $result['error'][0]], $result['error'][1]);
         }
@@ -113,7 +114,7 @@ class BillingController extends Controller
         return response()->json([
             'invoice' => $invoice?->only(['invoice_id', 'invoice_number', 'status', 'issued_at', 'due_date', 'paid_at', 'billed_to_name']),
             'receipts' => PaymentReceipt::where('order_id', $id)->orderBy('paid_at')
-                ->get(['receipt_id', 'receipt_number', 'payment_method', 'reference_no', 'paid_at']),
+                ->get(['receipt_id', 'receipt_number', 'payment_method', 'bank', 'reference_no', 'paid_at']),
             'labels' => collect($this->billing->labels())->only(['invoice_title', 'receipt_title'])->all(),
         ]);
     }
@@ -157,7 +158,7 @@ class BillingController extends Controller
         $out = [
             'invoice' => $invoice?->only(['invoice_id', 'invoice_number', 'status', 'total_amount', 'issued_at', 'due_date', 'paid_at', 'billed_to_name']),
             'receipts' => PaymentReceipt::where('order_id', $orderId)->orderBy('paid_at')
-                ->get(['receipt_id', 'receipt_number', 'amount', 'payment_method', 'reference_no', 'balance_after', 'paid_at']),
+                ->get(['receipt_id', 'receipt_number', 'amount', 'payment_method', 'bank', 'reference_no', 'balance_after', 'paid_at']),
             'total' => $total,
             'paid_to_date' => $paid,
             'balance' => $total !== null ? max(0, round($total - $paid, 2)) : null,

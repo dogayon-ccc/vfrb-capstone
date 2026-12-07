@@ -18,7 +18,6 @@ class AutomationAlertsTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['vfrb.payment_policy' => 'legacy_down_payment']);
         $this->seedFixtureActors();
         $this->assertTestDatabase();
         Sanctum::actingAs(User::findOrFail(1), ['*']);
@@ -37,7 +36,7 @@ class AutomationAlertsTest extends TestCase
         return DB::table('orders')->insertGetId(array_merge([
             'user_id' => 5, 'garment_type' => 'Polo Shirt', 'color' => 'Navy', 'quantity_ordered' => 100, 'order_type' => 'direct',
             'status' => $status, 'qc_required' => 0, 'agreed_total' => 50000, 'promised_date' => now()->addDays(14)->toDateString(),
-            'down_payment_received_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+            'created_at' => now(), 'updated_at' => now(),
         ], $over), 'order_id');
     }
 
@@ -67,8 +66,9 @@ class AutomationAlertsTest extends TestCase
         $pass = $this->order('qc');
         $fail = $this->order('qc');
 
-        $this->postJson("/api/admin/orders/{$pass}/qc", $checks + ['items_checked' => 10, 'items_passed' => 10, 'items_failed' => 0])->assertCreated();
-        $this->postJson("/api/admin/orders/{$fail}/qc", $checks + ['items_checked' => 10, 'items_passed' => 5, 'items_failed' => 5])->assertCreated();
+        $verdict = fn (int $passed) => array_map(fn ($n) => $n <= $passed ? ['piece_no' => $n, 'result' => 'pass'] : ['piece_no' => $n, 'result' => 'fail', 'defect_code' => 'stitching'], range(1, 10));
+        $this->postJson("/api/admin/orders/{$pass}/qc", $checks + ['pieces' => $verdict(10)])->assertCreated();
+        $this->postJson("/api/admin/orders/{$fail}/qc", $checks + ['pieces' => $verdict(5)])->assertCreated();
 
         $msg = fn (int $id) => DB::table('notifications')->where(['type' => 'order_update', 'order_id' => $id, 'user_id' => 1])->value('message');
         $this->assertStringStartsWith("QC batch passed on order #{$pass}", $msg($pass));
@@ -78,9 +78,9 @@ class AutomationAlertsTest extends TestCase
 
     public function test_auto_start_tells_managers_the_stage_and_the_customer_only_that_production_began(): void
     {
-        $id = $this->order('confirmed', ['down_payment_received_at' => null]);
+        $id = $this->order('pending');
 
-        $this->postJson("/api/admin/orders/{$id}/down-payment", ['down_payment_amount' => 40000])->assertOk();
+        $this->patchJson("/api/admin/orders/{$id}", ['status' => 'confirmed'])->assertOk();
 
         $this->assertSame('pattern', DB::table('orders')->where('order_id', $id)->value('status'));
         $this->assertSame("Order #{$id} advanced: Confirmed → Pattern.",

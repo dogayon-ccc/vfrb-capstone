@@ -22,7 +22,6 @@ class OrderWorkflowIntegrityTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['vfrb.payment_policy' => 'legacy_down_payment']);
         $this->seedFixtureActors();
         // Never write test rows to the hosted database.
         $this->assertTestDatabase();
@@ -192,32 +191,17 @@ class OrderWorkflowIntegrityTest extends TestCase
         $this->patchJson("/api/admin/delivery/{$t}/delivered")->assertOk();
     }
 
-    public function test_a_first_payment_from_sales_unlocks_production(): void
+    public function test_every_order_starts_production_when_it_is_confirmed(): void
     {
         $this->actAs(1);
-        $paid = $this->order('confirmed', ['agreed_total' => 50000, 'down_payment_received_at' => null]);
-
-        $this->postJson('/api/admin/transactions', ['order_id' => $paid, 'amount_paid' => 20000, 'payment_method' => 'bank_transfer', 'payment_terms' => 'down_payment'])->assertSuccessful();
-
-        $this->assertEquals(20000, (float) DB::table('orders')->where('order_id', $paid)->value('down_payment_amount'));
-        $this->assertNotNull(DB::table('orders')->where('order_id', $paid)->value('down_payment_received_at'));
-        $this->assertSame('pattern', DB::table('orders')->where('order_id', $paid)->value('status'));
-        $this->assertTrue(DB::table('notifications')->where('order_id', $paid)->where('user_id', 5)->where('title', "Order #{$paid} in production")->exists());
-    }
-
-    public function test_subcontract_starts_production_on_confirm_and_its_payment_is_not_a_down_payment(): void
-    {
-        $this->actAs(1);
-        $sub = $this->order('pending', ['order_type' => 'subcontract', 'agreed_total' => 50000, 'down_payment_received_at' => null]);
-        $direct = $this->order('pending', ['agreed_total' => 50000, 'down_payment_received_at' => null]);
+        $sub = $this->order('pending', ['order_type' => 'subcontract', 'agreed_total' => 50000]);
+        $direct = $this->order('pending', ['agreed_total' => 50000]);
 
         foreach ([$sub, $direct] as $id) {
             $this->patchJson("/api/admin/orders/{$id}", ['status' => 'confirmed'])->assertOk();
+            $this->assertSame('pattern', DB::table('orders')->where('order_id', $id)->value('status'));
+            $this->assertTrue(DB::table('notifications')->where('order_id', $id)->where('user_id', 5)->where('title', "Order #{$id} in production")->exists());
         }
-        $this->assertSame(['pattern', 'confirmed'], [DB::table('orders')->where('order_id', $sub)->value('status'), DB::table('orders')->where('order_id', $direct)->value('status')]);
-
-        $this->postJson('/api/admin/transactions', ['order_id' => $sub, 'amount_paid' => 50000, 'payment_method' => 'bank_transfer', 'payment_terms' => 'full_payment'])->assertSuccessful();
-        $this->assertNull(DB::table('orders')->where('order_id', $sub)->value('down_payment_received_at'));
     }
 
     public function test_a_pickup_order_gets_a_pickup_delivery_with_no_address(): void
@@ -267,44 +251,47 @@ class OrderWorkflowIntegrityTest extends TestCase
     public function test_full_payment_delivers_an_order_in_transit_but_not_one_still_preparing(): void
     {
         $this->actAs(1);
-        $shipping = $this->order('packing', ['agreed_total' => 50000]);
+        $shipping = $this->order('for_delivery', ['agreed_total' => 50000]);
         $this->complete($shipping, self::STAGES);
         $t = $this->delivery($shipping, '12 Rizal St, Muntinlupa');
         $this->patchJson("/api/admin/delivery/{$t}/status", ['delivery_status' => 'in_transit'])->assertOk();
 
-        $waiting = $this->order('packing', ['agreed_total' => 50000]);
+        $waiting = $this->order('for_delivery', ['agreed_total' => 50000]);
         $this->complete($waiting, self::STAGES);
         $w = $this->delivery($waiting, '12 Rizal St, Muntinlupa');
 
         foreach ([$shipping, $waiting] as $id) {
-            $this->postJson('/api/admin/transactions', ['order_id' => $id, 'amount_paid' => 50000, 'payment_method' => 'bank_transfer', 'payment_terms' => 'full_payment'])
+            $this->postJson('/api/admin/transactions', ['order_id' => $id, 'amount_paid' => 50000, 'payment_method' => 'bank_transfer', 'bank' => 'BDO', 'payment_terms' => 'full_payment'])
                 ->assertSuccessful();
         }
 
         $this->assertSame(['delivered', 'completed'], [DB::table('delivery_tracking')->where('tracking_id', $t)->value('delivery_status'), DB::table('orders')->where('order_id', $shipping)->value('status')]);
-        $this->assertSame(['preparing', 'packing'], [DB::table('delivery_tracking')->where('tracking_id', $w)->value('delivery_status'), DB::table('orders')->where('order_id', $waiting)->value('status')]);
+        $this->assertSame(['preparing', 'for_delivery'], [DB::table('delivery_tracking')->where('tracking_id', $w)->value('delivery_status'), DB::table('orders')->where('order_id', $waiting)->value('status')]);
     }
 
     // (4) ─────────────────────────────────────────────────────────────────────
 
-    public function test_invoice_waits_for_delivery_and_down_payments_only_get_a_receipt(): void
+    public function test_invoice_waits_for_delivery_and_the_full_payment_is_linked_to_it(): void
     {
         $this->actAs(1);
         $id = $this->order('sewing', ['agreed_total' => 50000]);
+        $pay = ['order_id' => $id, 'amount_paid' => 50000, 'payment_method' => 'bank_transfer', 'bank' => 'BDO'];
 
-        $this->postJson('/api/admin/transactions', ['order_id' => $id, 'amount_paid' => 20000, 'payment_method' => 'cash', 'payment_terms' => 'down_payment'])
-            ->assertSuccessful();
-        $this->assertSame(1, DB::table('payment_receipts')->where('order_id', $id)->count());
+        $this->postJson('/api/admin/transactions', $pay)->assertStatus(422);
+        $this->assertSame(0, DB::table('payment_receipts')->where('order_id', $id)->count());
         $this->assertSame(0, DB::table('invoices')->where('order_id', $id)->count());
 
         $this->getJson("/api/admin/orders/{$id}/billing")->assertOk()->assertJson(['can_issue' => false, 'awaiting_delivery' => true]);
         $this->postJson("/api/admin/orders/{$id}/invoice")->assertStatus(422);
-        $this->assertSame(0, DB::table('invoices')->where('order_id', $id)->count());
 
         $this->delivery($id, '12 Rizal St, Muntinlupa');
         $this->getJson("/api/admin/orders/{$id}/billing")->assertOk()->assertJson(['can_issue' => true, 'awaiting_delivery' => false]);
         $this->postJson("/api/admin/orders/{$id}/invoice")->assertCreated();
+
+        DB::table('orders')->where('order_id', $id)->update(['status' => 'for_delivery']);
+        $this->postJson('/api/admin/transactions', $pay)->assertSuccessful();
         $this->assertSame(1, DB::table('payment_receipts')->where('order_id', $id)->whereNotNull('invoice_id')->count());
+        $this->assertSame('paid', DB::table('invoices')->where('order_id', $id)->value('status'));
     }
 
     // (5) ─────────────────────────────────────────────────────────────────────
@@ -320,7 +307,7 @@ class OrderWorkflowIntegrityTest extends TestCase
         $this->patchJson("/api/admin/orders/{$top}/confirm")->assertOk()->assertJson(['set_confirmed_ids' => [$bottom]]);
 
         $status = DB::table('orders')->whereIn('order_id', [$top, $bottom, $other])->pluck('status', 'order_id');
-        $this->assertSame(['confirmed', 'confirmed', 'pending'], [$status[$top], $status[$bottom], $status[$other]]);
+        $this->assertSame(['pattern', 'pattern', 'pending'], [$status[$top], $status[$bottom], $status[$other]]);
     }
 
     public function test_confirming_from_order_detail_also_confirms_the_set(): void
@@ -331,7 +318,7 @@ class OrderWorkflowIntegrityTest extends TestCase
         $bottom = $this->order('pending', ['down_payment_received_at' => null, 'studio_config' => $this->setConfig($setId, 'Pants'), 'garment_type' => 'Pants']);
 
         $this->patchJson("/api/admin/orders/{$bottom}", ['status' => 'confirmed'])->assertOk();
-        $this->assertSame('confirmed', DB::table('orders')->where('order_id', $top)->value('status'));
+        $this->assertSame('pattern', DB::table('orders')->where('order_id', $top)->value('status'));
     }
 
     public function test_a_uniform_set_is_delivered_together_or_not_at_all(): void

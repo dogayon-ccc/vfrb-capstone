@@ -10,7 +10,7 @@ class PaymentReceipt extends Model
 
     protected $fillable = [
         'order_id', 'invoice_id', 'receipt_number', 'amount', 'payment_method',
-        'reference_no', 'balance_after', 'paid_at', 'issued_by', 'notes',
+        'bank', 'reference_no', 'balance_after', 'paid_at', 'issued_by', 'notes',
     ];
 
     protected $casts = [

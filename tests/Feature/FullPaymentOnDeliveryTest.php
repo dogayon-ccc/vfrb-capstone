@@ -4,7 +4,6 @@ namespace Tests\Feature;
 
 use App\Models\User;
 use App\Services\BillingService;
-use App\Support\PaymentPolicy;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Tests\Support\FixtureActors;
@@ -28,29 +27,27 @@ class FullPaymentOnDeliveryTest extends TestCase
         ]);
     }
 
-    private function pay(float $amount): array
+    private function pay(float $amount, string $bank = 'BDO'): array
     {
-        return app(BillingService::class)->recordPayment(1, $amount, 'cash', null, null, null, 5000.0, 1);
+        return app(BillingService::class)->recordPayment(1, $amount, 'bank_transfer', null, null, null, 5000.0, 1, 'REF-1', $bank);
     }
 
-    public function test_full_on_delivery_is_the_default_policy(): void
+    public function test_the_down_payment_route_and_the_policy_switch_are_gone(): void
     {
-        $this->assertTrue(PaymentPolicy::fullOnDelivery());
-        $this->assertFalse(PaymentPolicy::downPaymentRequired((object) ['order_type' => 'direct']));
-    }
-
-    public function test_legacy_policy_can_still_be_switched_on_by_config(): void
-    {
-        config(['vfrb.payment_policy' => 'legacy_down_payment']);
-        $this->assertTrue(PaymentPolicy::downPaymentRequired((object) ['order_type' => 'direct']));
-        $this->assertFalse(PaymentPolicy::downPaymentRequired((object) ['order_type' => 'subcontract']));
-    }
-
-    public function test_the_down_payment_endpoint_is_closed(): void
-    {
-        $this->actingAs(User::find(1), 'sanctum')->postJson('/api/admin/orders/1/down-payment', ['down_payment_amount' => 1000])
-            ->assertStatus(422);
+        $this->assertNull(config('vfrb.payment_policy'));
+        $this->assertFalse(class_exists(\App\Support\PaymentPolicy::class));
+        $this->actingAs(User::find(1), 'sanctum')->postJson('/api/admin/orders/1/down-payment', ['down_payment_amount' => 1000])->assertStatus(404);
         $this->assertNull(DB::table('orders')->where('order_id', 1)->value('down_payment_received_at'));
+    }
+
+    public function test_cash_and_other_methods_are_refused_by_the_service_too(): void
+    {
+        foreach (['cash', 'gcash', 'ewallet', 'not_yet_paid'] as $m) {
+            $r = app(BillingService::class)->recordPayment(1, 5000, $m, null, null, null, 5000.0, 1, null, 'BDO');
+            $this->assertArrayHasKey('error', $r);
+        }
+        $this->assertArrayHasKey('error', $this->pay(5000, 'BPI'));
+        $this->assertSame(0, DB::table('sales_transactions')->where('order_id', 1)->count());
     }
 
     public function test_payment_is_refused_while_the_order_is_still_in_production(): void
@@ -76,6 +73,7 @@ class FullPaymentOnDeliveryTest extends TestCase
         $this->assertArrayNotHasKey('error', $r);
         $this->assertSame(0.0, (float) $r['balanceDue']);
         $this->assertSame(1, DB::table('payment_receipts')->where('order_id', 1)->count());
+        $this->assertSame(['bank_transfer', 'BDO', 'REF-1', 1], (function () { $r = DB::table('payment_receipts')->where('order_id', 1)->first(); return [$r->payment_method, $r->bank, $r->reference_no, (int) $r->issued_by]; })());
     }
 
     public function test_a_second_payment_after_full_settlement_is_refused(): void

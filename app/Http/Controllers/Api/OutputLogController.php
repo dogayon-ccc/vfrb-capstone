@@ -33,7 +33,6 @@ use App\Services\ProductionStageService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
-use App\Support\PaymentPolicy;
 
 class OutputLogController extends Controller
 {
@@ -77,9 +76,6 @@ class OutputLogController extends Controller
         $order = DB::table('orders')->where('order_id', $request->order_id)->first();
         if (!$order) {
             return response()->json(['message' => 'Order not found.'], 404);
-        }
-        if (PaymentPolicy::downPaymentRequired($order) && empty($order->down_payment_received_at)) {
-            return response()->json(['message' => "Production cannot start on order #{$order->order_id} until the down payment is recorded."], 422);
         }
 
         // CONSOLIDATED (Aug 28 2026): everything that used to run inline here

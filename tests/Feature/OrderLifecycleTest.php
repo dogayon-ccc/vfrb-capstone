@@ -45,7 +45,6 @@ class OrderLifecycleTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['vfrb.payment_policy' => 'legacy_down_payment']);
         $this->seedFixtureActors();
         DB::table('approved_set_pairs')->insertOrIgnore(['top_garment' => 'Scrub Top', 'bottom_garment' => 'Scrub Pants', 'created_at' => now(), 'updated_at' => now()]);
     }
@@ -260,7 +259,7 @@ class OrderLifecycleTest extends TestCase
         $this->actAs(5);
         $this->postJson("/api/customer/orders/{$id}/accept")->assertOk();
         $row = DB::table('orders')->where('order_id', $id)->first();
-        $this->assertSame(['confirmed', 'accepted'], [$row->status, $row->proposal_status]);
+        $this->assertSame(['pattern', 'accepted'], [$row->status, $row->proposal_status]);
     }
 
     public function test_proposal_email_links_to_the_customer_order_page(): void

@@ -28,9 +28,29 @@ class QcInspectionTest extends TestCase
         $this->actingAs(User::find(1), 'sanctum');
     }
 
+    private int $nextNo = 1;
+    private array $redo = [];
+
+    // Inspects $checked pieces: failed pieces from earlier batches first (same piece numbers), then new numbers.
     private function qc(int $checked, int $passed, array $extra = [])
     {
-        return $this->postJson('/api/admin/orders/1/qc', array_merge(self::OK, ['items_checked' => $checked, 'items_passed' => $passed, 'items_failed' => $checked - $passed], $extra));
+        $take = array_slice($this->redo, 0, $checked);
+        $new = [];
+        for ($i = count($take); $i < $checked; $i++) {
+            $new[] = $this->nextNo + count($new);
+        }
+        $nos = array_merge($take, $new);
+        $rows = [];
+        foreach ($nos as $i => $no) {
+            $rows[] = $i < $passed ? ['piece_no' => $no, 'result' => 'pass'] : ['piece_no' => $no, 'result' => 'fail', 'defect_code' => 'stitching'];
+        }
+        $r = $this->postJson('/api/admin/orders/1/qc', array_merge(self::OK, ['pieces' => $rows], $extra));
+        if ($r->status() === 201) {
+            $this->nextNo += count($new);
+            $this->redo = array_merge(array_slice($this->redo, count($take)), array_slice($nos, $passed));
+        }
+
+        return $r;
     }
 
     private function blocked(): bool
@@ -210,10 +230,92 @@ class QcInspectionTest extends TestCase
         $this->assertSame(0, DB::table('qc_piece_results')->where('order_id', 1)->count());
     }
 
-    public function test_batches_without_a_piece_list_still_work_and_the_show_endpoint_lists_the_redo_pieces(): void
+    private function setBreakdown(): void
     {
-        $this->qc(60, 60)->assertCreated();
+        foreach ([['top', 'M', 40], ['top', 'L', 20], ['bottom', 'M', 60]] as [$piece, $size, $qty]) {
+            DB::table('measurements')->insert(['order_id' => 1, 'user_id' => 5, 'type' => 'standard', 'size_label' => $size, 'piece' => $piece, 'qty' => $qty, 'created_at' => now(), 'updated_at' => now()]);
+        }
+    }
+
+    private function one(int $no, string $result, array $extra = [])
+    {
+        return $this->postJson('/api/admin/orders/1/qc', array_merge(self::OK, $result === 'fail' ? ['stitching_ok' => false] : [], ['pieces' => [['piece_no' => $no, 'result' => $result] + $extra]]));
+    }
+
+    public function test_a_batch_count_without_a_piece_list_is_refused_and_nothing_is_stored(): void
+    {
+        $this->postJson('/api/admin/orders/1/qc', self::OK + ['items_checked' => 60, 'items_passed' => 60, 'items_failed' => 0])
+            ->assertStatus(422)->assertJsonPath('errors.pieces.0', fn ($m) => str_contains($m, 'List every piece') || str_contains($m, 'required'));
+        $this->assertSame(0, DB::table('qc_checklists')->where('order_id', 1)->count());
+    }
+
+    public function test_historical_aggregate_records_stay_readable_and_are_marked_aggregate(): void
+    {
+        DB::table('qc_checklists')->insert(['order_id' => 1, 'checked_by' => 1, 'stitching_ok' => 1, 'color_ok' => 1, 'size_ok' => 1, 'label_ok' => 1, 'finish_ok' => 1,
+            'passed' => 1, 'items_checked' => 50, 'items_passed' => 50, 'items_failed' => 0, 'checked_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
+        $this->qc(10, 10)->assertCreated()->assertJson(['tracked_passed' => 10, 'aggregate_passed' => 50, 'pieces_remaining' => 60]);
+        $show = $this->getJson('/api/admin/orders/1/qc')->assertOk();
+        $show->assertJsonPath('progress.tracked_passed', 10)->assertJsonPath('progress.aggregate_passed', 50)->assertJsonPath('checklist.tracking', 'piece');
+        $tracking = collect($this->getJson('/api/admin/qc-checklists?order_id=1')->json('data'))->pluck('tracking')->sort()->values()->all();
+        $this->assertSame(['aggregate', 'piece'], $tracking);
+    }
+
+    public function test_each_piece_records_who_inspected_it_notes_and_the_history_is_listed(): void
+    {
+        $this->one(7, 'fail', ['defect_code' => 'other', 'notes' => 'Broken needle mark on hem'])->assertCreated();
+        $this->one(7, 'pass')->assertCreated();
+        $row = DB::table('qc_piece_results')->where(['order_id' => 1, 'piece_no' => 7])->orderBy('id')->first();
+        $this->assertSame([1, 'other', 'Broken needle mark on hem', 'fail'], [(int) $row->inspected_by, $row->defect_code, $row->notes, $row->result]);
+
+        $r = $this->getJson('/api/admin/orders/1/qc/pieces')->assertOk()->assertJsonPath('pieces.0.piece_no', 7)->assertJsonPath('pieces.0.current_result', 'pass')
+            ->assertJsonPath('pieces.0.inspections.0.result', 'fail')->assertJsonPath('pieces.0.inspections.1.result', 'pass')
+            ->assertJsonPath('pieces.0.inspections.0.inspected_by', 1)->assertJsonPath('pieces_to_redo', []);
+        $this->assertNotNull($r->json('pieces.0.inspections.0.inspected_at'));
+    }
+
+    public function test_component_and_size_must_exist_in_the_saved_order_breakdown_and_stay_fixed_per_piece(): void
+    {
+        $this->setBreakdown();
+        $this->one(1, 'pass', ['component' => 'top', 'size_label' => 'XL'])->assertStatus(422);
+        $this->one(1, 'pass', ['component' => 'jacket', 'size_label' => 'M'])->assertStatus(422);
+        $this->one(1, 'pass', ['component' => 'top'])->assertStatus(422);
         $this->assertSame(0, DB::table('qc_piece_results')->where('order_id', 1)->count());
-        $this->getJson('/api/admin/orders/1/qc')->assertOk()->assertJson(['pieces_to_redo' => []])->assertJsonPath('defect_codes.0', 'stitching');
+
+        $this->one(1, 'fail', ['component' => 'top', 'size_label' => 'M', 'defect_code' => 'size'])->assertCreated();
+        $this->one(1, 'pass', ['component' => 'bottom', 'size_label' => 'M'])->assertStatus(422);
+        $this->one(1, 'pass', ['component' => 'top', 'size_label' => 'M'])->assertCreated();
+        $this->assertSame(2, DB::table('qc_piece_results')->where(['order_id' => 1, 'piece_no' => 1, 'component' => 'top', 'size_label' => 'M'])->count());
+    }
+
+    public function test_tagged_pieces_cannot_exceed_the_ordered_quantity_of_that_component_and_size(): void
+    {
+        $this->setBreakdown();
+        $rows = array_map(fn ($n) => ['piece_no' => $n, 'result' => 'pass', 'component' => 'top', 'size_label' => 'L'], range(1, 21));
+        $this->postJson('/api/admin/orders/1/qc', self::OK + ['pieces' => $rows])->assertStatus(422);
+        $this->assertSame(0, DB::table('qc_checklists')->where('order_id', 1)->count());
+        $this->postJson('/api/admin/orders/1/qc', self::OK + ['pieces' => array_slice($rows, 0, 20)])->assertCreated();
+    }
+
+    public function test_an_order_without_a_saved_breakdown_cannot_tag_component_or_size(): void
+    {
+        $this->one(1, 'pass', ['component' => 'top', 'size_label' => 'M'])->assertStatus(422)
+            ->assertJsonPath('message', fn ($m) => str_contains($m, 'no saved component or size breakdown'));
+    }
+
+    public function test_piece_results_are_append_only_there_is_no_route_to_change_or_delete_them(): void
+    {
+        $this->one(3, 'pass')->assertCreated();
+        foreach (['put', 'patch', 'delete'] as $verb) {
+            $this->{$verb.'Json'}('/api/admin/orders/1/qc/pieces')->assertStatus(405);
+        }
+        $this->assertSame(1, DB::table('qc_piece_results')->where('order_id', 1)->count());
+    }
+
+    public function test_the_show_endpoint_lists_the_redo_pieces_defect_codes_and_breakdown(): void
+    {
+        $this->setBreakdown();
+        $this->qc(5, 3)->assertCreated();
+        $this->getJson('/api/admin/orders/1/qc')->assertOk()->assertJson(['pieces_to_redo' => [4, 5]])
+            ->assertJsonPath('defect_codes.0', 'stitching')->assertJsonPath('breakdown.top.M', 40)->assertJsonPath('breakdown.bottom.M', 60);
     }
 }

@@ -57,7 +57,6 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use App\Support\PaymentPolicy;
 
 class ProductionStageService
 {
@@ -757,11 +756,11 @@ class ProductionStageService
         });
     }
 
-    // Down payment received: a confirmed order starts at Pattern by itself; the customer only hears "in production".
+    // A confirmed order starts at Pattern by itself; the customer only hears "in production".
     public function startProduction(int $orderId): void
     {
-        $order = DB::table('orders')->where('order_id', $orderId)->first(['user_id', 'status', 'order_type', 'down_payment_received_at']);
-        if (! $order || $order->status !== 'confirmed' || (PaymentPolicy::downPaymentRequired($order) && empty($order->down_payment_received_at))) {
+        $order = DB::table('orders')->where('order_id', $orderId)->first(['user_id', 'status']);
+        if (! $order || $order->status !== 'confirmed') {
             return;
         }
         $this->moveStage($orderId, 'confirmed', 'pattern');

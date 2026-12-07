@@ -18,7 +18,6 @@ class OrderStatusLockTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['vfrb.payment_policy' => 'legacy_down_payment']);
         $this->assertTestDatabase();
         $this->seedFixtureActors();
         Sanctum::actingAs(User::findOrFail(1), ['*']);
@@ -42,7 +41,7 @@ class OrderStatusLockTest extends TestCase
         DB::table('orders')->where('order_id', 9)->update(['promised_date' => now()->addDays(14)->toDateString()]);
         $this->patchJson('/api/admin/orders/9', ['status' => 'confirmed', 'agreed_total' => 15000])->assertOk();
 
-        $this->assertSame('confirmed', $this->statusOf(9));
+        $this->assertSame('pattern', $this->statusOf(9));
         $this->assertSame(1, DB::table('notifications')->where('user_id', 5)->where('order_id', 9)->where('message', 'like', '%Confirmed%')->count());
     }
 

@@ -18,7 +18,6 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
-use App\Support\PaymentPolicy;
 
 // The proposal exchange (VFRB proposes a delivery date and total, the customer accepts or declines) and the down payment that follows.
 class OrderProposalController extends Controller
@@ -115,83 +114,6 @@ class OrderProposalController extends Controller
         return response()->json(['message' => "Proposal sent for order #{$id}.", 'order' => DB::table('orders')->where('order_id', $id)->first()]);
     }
 
-    // ── POST /api/admin/orders/{id}/down-payment ──────────────────────────────
-    // Manager: records the down payment; production cannot start before this.
-    public function recordDownPayment(Request $request, int $id)
-    {
-        $order = DB::table('orders')->where('order_id', $id)->first();
-        if (! $order) {
-            return response()->json(['message' => 'Order not found.'], 404);
-        }
-        if (PaymentPolicy::fullOnDelivery()) {
-            return response()->json(['message' => 'VFRB no longer takes down payments. Payment is recorded in full once the order is delivered.'], 422);
-        }
-        $request->validate([
-            'down_payment_amount' => 'required|numeric|min:0.01',
-            'payment_method' => 'nullable|in:cash,gcash,ewallet,bank_transfer',
-            'reference_no' => 'nullable|string|max:50',
-        ]);
-
-        if ($blocked = $this->setBlock($order)) {
-            return $blocked;
-        }
-        if (in_array($order->status, ['completed', 'cancelled'], true)) {
-            return response()->json(['message' => "Order #{$id} is {$order->status}; a down payment can no longer be recorded."], 422);
-        }
-        if (! empty($order->down_payment_received_at)) {
-            return response()->json(['message' => "The down payment for order #{$id} was already recorded."], 422);
-        }
-        if ($order->status === 'pending') {
-            return response()->json(['message' => "Order #{$id} is still pending; record the down payment after the customer accepts the proposal."], 422);
-        }
-
-        // Direct/bulk orders: at least 80% down, 20% on delivery. Subcontract orders
-        // have no down payment: they are invoiced per delivery and paid after delivery.
-        if ($order->order_type === 'subcontract') {
-            return response()->json(['message' => "Subcontract order #{$id} is paid after delivery; no down payment is recorded."], 422);
-        }
-        if ($order->agreed_total === null) {
-            return response()->json(['message' => "Set the order total (send a proposal) before recording a payment for order #{$id}."], 422);
-        }
-        $total = round((float) $order->agreed_total, 2);
-        $amount = round((float) $request->input('down_payment_amount'), 2);
-        $min = round($total * 0.8, 2);
-        if ($amount < $min || $amount > $total) {
-            $err = 'Direct orders need at least 80% down: between ₱'.number_format($min, 2).' and ₱'.number_format($total, 2).'.';
-
-            return response()->json(['message' => $err, 'errors' => ['down_payment_amount' => [$err]]], 422);
-        }
-
-        $already = DB::transaction(function () use ($request, $id, $amount) {
-            // Re-read under a lock so two simultaneous submits record one payment, one audit row and one receipt.
-            $fresh = DB::table('orders')->where('order_id', $id)->lockForUpdate()->first();
-            if (! $fresh || ! empty($fresh->down_payment_received_at)) {
-                return true;
-            }
-            DB::table('orders')->where('order_id', $id)->update([
-                'down_payment_amount' => $request->input('down_payment_amount'),
-                'down_payment_received_at' => now(),
-                'updated_at' => now(),
-            ]);
-            AuditLog::record('order_down_payment_received', 'orders', $id);
-
-            // Receipt only when no payment was logged for this order yet, so a manual entry is never doubled.
-            if (! DB::table('sales_transactions')->where('order_id', $id)->exists()) {
-                app(BillingService::class)->recordPayment($id, $amount, $request->input('payment_method', 'bank_transfer'), 'down_payment',
-                    null, 'Down payment', null, (int) $request->user()->user_id, $request->input('reference_no'));
-            }
-
-            return false;
-        });
-        if ($already) {
-            return response()->json(['message' => "The down payment for order #{$id} was already recorded."], 422);
-        }
-        $this->notifyCustomer($order->user_id, $id, "VFRB received your down payment for order #{$id}.");
-        (new ProductionStageService)->startProduction($id);
-
-        return response()->json(['message' => "Down payment recorded for order #{$id}.", 'order' => DB::table('orders')->where('order_id', $id)->first()]);
-    }
-
     // ── POST /api/customer/orders/{id}/accept ─────────────────────────────────
     public function customerAcceptProposal(int $id)
     {
@@ -218,18 +140,17 @@ class OrderProposalController extends Controller
         AuditLog::record('order_status_changed', 'orders', $id);
 
         $stockNote = app(MaterialShortageService::class)->summary($id);
-        // Orders paid at delivery (all of them under full_on_delivery, subcontract always) go straight into production.
-        $subcontract = ! PaymentPolicy::downPaymentRequired($order);
+        // Every order goes straight into production on acceptance; payment is due in full at delivery.
         (new ProductionStageService)->startProduction($id);
-        $managerIds = $this->notifyManagers($id, "Customer accepted the proposal for order #{$id}. ".($subcontract ? 'Production started; payment is due in full at delivery.' : 'Order confirmed; waiting for the down payment.').($stockNote ? " {$stockNote}" : ''));
+        $managerIds = $this->notifyManagers($id, "Customer accepted the proposal for order #{$id}. Production started; payment is due in full at delivery.".($stockNote ? " {$stockNote}" : ''));
         EmailNotify::users($managerIds, new PortalMailNotification(
-            "Proposal accepted: order #{$id}", [$subcontract ? "The customer accepted the proposal for order #{$id}. Production has started; payment is due in full at delivery." : "The customer accepted the proposal for order #{$id}. Record the down payment before production starts."],
+            "Proposal accepted: order #{$id}", ["The customer accepted the proposal for order #{$id}. Production has started; payment is due in full at delivery."],
             'Open order', "/admin/orders/{$id}"));
         EmailNotify::users([$order->user_id], new OrderStatusNotification($id, 'confirmed'));
 
         Cache::forget('dashboard_stats');
 
-        return response()->json(['message' => $subcontract ? "Order #{$id} confirmed. Production has started." : "Order #{$id} confirmed. Production starts once VFRB receives the down payment.", 'order' => OrderController::clientMoney(OrderController::clientStatus(DB::table('orders')->where('order_id', $id)->first()))]);
+        return response()->json(['message' => "Order #{$id} confirmed. Production has started.", 'order' => OrderController::clientMoney(OrderController::clientStatus(DB::table('orders')->where('order_id', $id)->first()))]);
     }
 
     // ── POST /api/customer/orders/{id}/decline { reason } ─────────────────────

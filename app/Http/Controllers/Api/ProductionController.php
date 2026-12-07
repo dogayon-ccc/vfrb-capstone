@@ -57,7 +57,6 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
-use App\Support\PaymentPolicy;
 
 class ProductionController extends Controller
 {
@@ -150,9 +149,6 @@ class ProductionController extends Controller
         $nextStage = self::STAGE_MAP[$order->status] ?? null;
         if (! $nextStage) {
             return response()->json(['message' => "Order status '{$order->status}' cannot be advanced."], 422);
-        }
-        if (PaymentPolicy::downPaymentRequired($order) && empty($order->down_payment_received_at)) {
-            return response()->json(['message' => "Production cannot start on order #{$orderId} until the down payment is recorded."], 422);
         }
 
         // Override skips the auto-advance timing, never the counts: the current stage and every earlier one must be complete.

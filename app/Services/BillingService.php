@@ -16,7 +16,6 @@ use App\Models\SalesTransaction;
 use App\Support\Sql;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
-use App\Support\PaymentPolicy;
 
 class BillingService
 {
@@ -57,9 +56,16 @@ class BillingService
      * and writes a receipt for it. Returns ['error' => [...]] or ['order','txn','balanceDue','receipt'].
      */
     public function recordPayment(int $orderId, float $amount, string $method, ?string $terms, ?string $orNumber,
-        ?string $notes, ?float $amountTotalInput, int $userId, ?string $referenceNo = null): array
+        ?string $notes, ?float $amountTotalInput, int $userId, ?string $referenceNo = null, ?string $bank = null): array
     {
-        return DB::transaction(function () use ($orderId, $amount, $method, $terms, $orNumber, $notes, $amountTotalInput, $userId, $referenceNo) {
+        if ($method !== 'bank_transfer') {
+            return ['error' => ['message' => 'VFRB accepts bank transfer only.', 'errors' => ['payment_method' => ['Payment must be a bank transfer.']]]];
+        }
+        if (! in_array($bank, self::BANKS, true)) {
+            return ['error' => ['message' => 'Choose the bank that received the transfer: '.implode(' or ', self::BANKS).'.', 'errors' => ['bank' => ['Choose '.implode(' or ', self::BANKS).'.']]]];
+        }
+
+        return DB::transaction(function () use ($orderId, $amount, $method, $terms, $orNumber, $notes, $amountTotalInput, $userId, $referenceNo, $bank) {
             $order = DB::table('orders')
                 ->where('order_id', $orderId)
                 ->select('order_id', 'user_id', 'agreed_total', 'order_type', 'status')
@@ -106,20 +112,18 @@ class BillingService
             }
 
             // Full on delivery: money is taken once, for the whole balance, after the order is packed.
-            if (PaymentPolicy::fullOnDelivery() && $method !== 'not_yet_paid') {
-                $remaining = round($amountTotal - ($cumulativePaid - $amount), 2);
-                if (! in_array($order->status, ['for_delivery', 'completed'], true)) {
-                    return ['error' => [
-                        'message' => 'Payment is recorded in full once the order is packed and delivered. Order #'.$order->order_id.' is still in production.',
-                        'errors' => ['amount_paid' => ['The order is not ready for delivery yet.']],
-                    ]];
-                }
-                if (abs($amount - $remaining) > 0.004) {
-                    return ['error' => [
-                        'message' => 'VFRB takes one full payment on delivery. Record the whole balance of ₱'.number_format($remaining, 2).'.',
-                        'errors' => ['amount_paid' => ['Enter the full balance: ₱'.number_format($remaining, 2).'.']],
-                    ]];
-                }
+            $remaining = round($amountTotal - ($cumulativePaid - $amount), 2);
+            if (! in_array($order->status, ['for_delivery', 'completed'], true)) {
+                return ['error' => [
+                    'message' => 'Payment is recorded in full once the order is packed and delivered. Order #'.$order->order_id.' is still in production.',
+                    'errors' => ['amount_paid' => ['The order is not ready for delivery yet.']],
+                ]];
+            }
+            if (abs($amount - $remaining) > 0.004) {
+                return ['error' => [
+                    'message' => 'VFRB takes one full payment on delivery. Record the whole balance of ₱'.number_format($remaining, 2).'.',
+                    'errors' => ['amount_paid' => ['Enter the full balance: ₱'.number_format($remaining, 2).'.']],
+                ]];
             }
 
             $balanceDue = max(0, round($amountTotal - $cumulativePaid, 2));
@@ -134,7 +138,7 @@ class BillingService
                     'amount_paid' => $cumulativePaid,
                     'balance_due' => $balanceDue,
                     'payment_method' => $method,
-                    'payment_terms' => $terms ?? 'full_payment',
+                    'payment_terms' => 'full_payment',
                     'payment_date' => now()->toDateString(),
                     'or_number' => $orNumber,
                     'completion_status' => $completionStatus,
@@ -145,30 +149,19 @@ class BillingService
 
             $invoice = Invoice::where('order_id', $order->order_id)->live()->lockForUpdate()->first();
 
-            // 'not_yet_paid' records terms only; no money changed hands, so no receipt.
-            $receipt = null;
-            if ($method !== 'not_yet_paid') {
-                $receipt = $this->createNumbered(PaymentReceipt::class, 'payment_receipts', 'receipt_number', 'RCT', [
-                    'order_id' => $order->order_id,
-                    'invoice_id' => $invoice?->invoice_id,
-                    'amount' => $amount,
-                    'payment_method' => $method,
-                    'reference_no' => $referenceNo,
-                    'balance_after' => $balanceDue,
-                    'paid_at' => now(),
-                    'issued_by' => $userId,
-                    'notes' => $notes,
-                ]);
-                AuditLog::record('payment_receipt_created', 'payment_receipts', (int) $receipt->receipt_id, $userId);
-
-                // A direct order's first real payment is its down payment, wherever recorded; subcontract orders pay at delivery.
-                $unlocked = PaymentPolicy::downPaymentRequired($order) && DB::table('orders')->where('order_id', $order->order_id)->whereNull('down_payment_received_at')
-                    ->update(['down_payment_amount' => $amount, 'down_payment_received_at' => now(), 'updated_at' => now()]);
-                if ($unlocked) {
-                    AuditLog::record('order_down_payment_received', 'orders', (int) $order->order_id, $userId);
-                    (new ProductionStageService)->startProduction((int) $order->order_id);
-                }
-            }
+            $receipt = $this->createNumbered(PaymentReceipt::class, 'payment_receipts', 'receipt_number', 'RCT', [
+                'order_id' => $order->order_id,
+                'invoice_id' => $invoice?->invoice_id,
+                'amount' => $amount,
+                'payment_method' => $method,
+                'bank' => $bank,
+                'reference_no' => $referenceNo,
+                'balance_after' => $balanceDue,
+                'paid_at' => now(),
+                'issued_by' => $userId,
+                'notes' => $notes,
+            ]);
+            AuditLog::record('payment_receipt_created', 'payment_receipts', (int) $receipt->receipt_id, $userId);
 
             if ($invoice && $invoice->status === 'issued' && $balanceDue <= 0) {
                 $invoice->update(['status' => 'paid', 'paid_at' => now(), 'marked_paid_by' => $userId]);
@@ -248,6 +241,9 @@ class BillingService
     // Matches the net_30 credit term, so an unpaid auto-issued invoice is flagged by the daily digest.
     public const AUTO_INVOICE_DUE_DAYS = 30;
 
+    // Banks that receive VFRB's transfers. Account numbers are not stored here.
+    public const BANKS = ['BDO', 'Metrobank'];
+
     public function autoIssueOnDelivery(int $orderId, int $userId): ?Invoice
     {
         if (Invoice::where('order_id', $orderId)->live()->exists()) {
@@ -265,11 +261,11 @@ class BillingService
      * Manager marks an invoice paid: records the outstanding balance as one payment (with a receipt).
      * The amount is agreed_total minus payments already recorded — never typed or estimated here.
      */
-    public function markPaid(Invoice $invoice, int $userId, string $method, ?string $referenceNo, ?string $notes): array
+    public function markPaid(Invoice $invoice, int $userId, string $method, ?string $referenceNo, ?string $notes, ?string $bank = null): array
     {
         // Order row first, then the invoice: the same lock order recordPayment() uses, so two requests cannot deadlock.
         // The status and balance are read under the lock, so a double submit records the payment once.
-        return DB::transaction(function () use ($invoice, $userId, $method, $referenceNo, $notes) {
+        return DB::transaction(function () use ($invoice, $userId, $method, $referenceNo, $notes, $bank) {
             DB::table('orders')->where('order_id', $invoice->order_id)->lockForUpdate()->value('order_id');
             $invoice = Invoice::where('invoice_id', $invoice->invoice_id)->lockForUpdate()->first();
             if (! $invoice || $invoice->status !== 'issued') {
@@ -286,7 +282,7 @@ class BillingService
             $hasTxn = DB::table('sales_transactions')->where('order_id', $invoice->order_id)->exists();
             $result = $this->recordPayment(
                 $invoice->order_id, $balance, $method, null, null, $notes,
-                $hasTxn ? null : $invoice->total_amount, $userId, $referenceNo
+                $hasTxn ? null : $invoice->total_amount, $userId, $referenceNo, $bank
             );
             if (isset($result['error'])) {
                 return ['error' => [$result['error']['message'], 422]];

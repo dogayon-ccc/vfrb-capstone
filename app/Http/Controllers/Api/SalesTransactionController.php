@@ -6,8 +6,8 @@
 // SCHEMA VERIFIED against vfrb_db.sql:
 //   sales_transactions: transaction_id (PK), order_id, processed_by,
 //     amount_total, amount_paid, balance_due,
-//     payment_method (enum: cash|gcash|ewallet|bank_transfer|not_yet_paid),
-//     payment_terms (enum: full_payment|down_payment|net_30),
+//     payment_method (bank_transfer only), bank (BDO|Metrobank),
+//     payment_terms (full_payment only),
 //     payment_date (date), or_number, completion_status (enum: processing|completed|cancelled),
 //     notes, date_processed (timestamp)
 //
@@ -101,8 +101,9 @@ class SalesTransactionController extends Controller
         $request->validate([
             'order_id' => 'required|integer|exists:orders,order_id',
             'amount_paid' => 'required|numeric|min:0.01',
-            'payment_method' => 'required|in:cash,gcash,ewallet,bank_transfer,not_yet_paid',
-            'payment_terms' => 'nullable|in:full_payment,down_payment,net_30',
+            'payment_method' => 'required|in:bank_transfer',
+            'bank' => 'required|in:'.implode(',', BillingService::BANKS),
+            'payment_terms' => 'nullable|in:full_payment',
             'or_number' => 'nullable|string|max:50',
             'notes' => 'nullable|string|max:1000',
             // Required only for an order's first payment — enforced below,
@@ -130,6 +131,7 @@ class SalesTransactionController extends Controller
             $request->filled('amount_total') ? (float) $request->input('amount_total') : null,
             Auth::id(),
             $request->input('reference_no'),
+            $request->input('bank'),
         );
 
         if (isset($result['error'])) {

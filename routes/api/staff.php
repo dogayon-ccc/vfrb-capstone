@@ -114,6 +114,7 @@ Route::middleware(['auth:sanctum', 'role:manager,owner,staff', 'owner.readonly',
     // DailyOutputLog.jsx (inline at the QC stage): GET/POST /api/admin/orders/{orderId}/qc
     // QCChecklist.jsx (read-only history):          GET /api/admin/qc-checklists
     Route::get('/orders/{orderId}/qc', [QCChecklistController::class, 'show'])->middleware('jobfn:production');
+    Route::get('/orders/{orderId}/qc/pieces', [QCChecklistController::class, 'pieces'])->middleware('jobfn:production');
     Route::get('/qc-checklists', [QCChecklistController::class, 'index'])->middleware('jobfn:production');
     Route::post('/orders/{orderId}/qc', [QCChecklistController::class, 'store'])->middleware('jobfn:production');
 

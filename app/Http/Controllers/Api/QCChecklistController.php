@@ -48,16 +48,17 @@ class QCChecklistController extends Controller
         $checklist = DB::table('qc_checklists')
             ->leftJoin('users', 'qc_checklists.checked_by', '=', 'users.user_id')
             ->where('qc_checklists.order_id', $orderId)
-            ->select('qc_checklists.*', DB::raw("COALESCE(users.name, 'Unknown user') as checked_by_name"))
-            ->orderByDesc('qc_checklists.checked_at')
+            ->select('qc_checklists.*', DB::raw("COALESCE(users.name, 'Unknown user') as checked_by_name"), DB::raw(self::TRACKING_SQL.' as tracking'))
+            ->orderByDesc('qc_checklists.checked_at')->orderByDesc('qc_checklists.check_id')
             ->first();
 
         return response()->json([
             'checklist'  => $checklist,
             'order_status' => $order->status,
             'qc_required'  => $order->qc_required,
-            'progress'     => \App\Services\ProductionStageService::qcProgress($orderId),
+            'progress'     => \App\Services\ProductionStageService::qcProgress($orderId) + self::trackingSummary($orderId),
             'pieces_to_redo' => self::failedPieceNumbers($orderId),
+            'breakdown'    => (object) self::orderBreakdown($orderId),
             'defect_codes' => self::DEFECT_CODES,
             'tolerance_in' => \App\Services\ProductionStageService::QC_TOLERANCE_INCHES,
         ]);
@@ -90,6 +91,105 @@ class QCChecklistController extends Controller
         return $nos;
     }
 
+    // Saved size breakdown of the order: [component => [size => qty]]. Empty for legacy orders with no piece rows.
+    private static function orderBreakdown(int $orderId): array
+    {
+        $out = [];
+        foreach (DB::table('measurements')->where('order_id', $orderId)->whereNotNull('piece')->get(['piece', 'size_label', 'qty']) as $r) {
+            $out[$r->piece][$r->size_label] = ($out[$r->piece][$r->size_label] ?? 0) + (int) $r->qty;
+        }
+
+        return $out;
+    }
+
+    // component/size are entered by the inspector and checked against the order's saved breakdown; nothing is guessed.
+    // Returns an error string, or null when the tags are valid.
+    private static function pieceTagError(int $orderId, array $rows): ?string
+    {
+        $tagged = array_filter($rows, fn ($p) => ($p['component'] ?? '') !== '' || ($p['size_label'] ?? '') !== '');
+        if (! $tagged) {
+            return null;
+        }
+        $breakdown = self::orderBreakdown($orderId);
+        if (! $breakdown) {
+            return 'This order has no saved component or size breakdown, so component and size cannot be recorded for its pieces.';
+        }
+        $previous = [];
+        foreach (DB::table('qc_piece_results')->where('order_id', $orderId)->whereNotNull('component')->orderBy('id')->get(['piece_no', 'component', 'size_label']) as $r) {
+            $previous[(int) $r->piece_no] = [$r->component, $r->size_label];
+        }
+        $batchNos = array_map(fn ($p) => (int) $p['piece_no'], $rows);
+        $counts = [];
+        foreach ($previous as $no => [$c, $z]) {
+            if (! in_array($no, $batchNos, true)) {
+                $counts[$c.'|'.$z] = ($counts[$c.'|'.$z] ?? 0) + 1;
+            }
+        }
+        foreach ($rows as $p) {
+            $c = $p['component'] ?? '';
+            $z = $p['size_label'] ?? '';
+            $no = (int) $p['piece_no'];
+            if ($c === '' || $z === '') {
+                return "Piece {$no}: give both component and size, or neither.";
+            }
+            if (! isset($breakdown[$c][$z])) {
+                return "Piece {$no}: this order has no {$c} in size {$z}.";
+            }
+            if (isset($previous[$no]) && $previous[$no] !== [$c, $z]) {
+                return "Piece {$no} was recorded as {$previous[$no][0]} size {$previous[$no][1]}; it cannot change on re-inspection.";
+            }
+            $counts[$c.'|'.$z] = ($counts[$c.'|'.$z] ?? 0) + 1;
+            if ($counts[$c.'|'.$z] > $breakdown[$c][$z]) {
+                return "The order has only {$breakdown[$c][$z]} {$c} piece(s) in size {$z}.";
+            }
+        }
+
+        return null;
+    }
+
+    // How the passed pieces were recorded: tracked per piece (new) or counted per batch only (historical records).
+    private static function trackingSummary(int $orderId): array
+    {
+        $tracked = (int) DB::table('qc_checklists')->where('order_id', $orderId)
+            ->whereExists(fn ($q) => $q->select(DB::raw(1))->from('qc_piece_results')->whereColumn('qc_piece_results.check_id', 'qc_checklists.check_id'))
+            ->sum('items_passed');
+        $all = (int) DB::table('qc_checklists')->where('order_id', $orderId)->sum('items_passed');
+
+        return ['tracked_passed' => $tracked, 'aggregate_passed' => $all - $tracked];
+    }
+
+    private const TRACKING_SQL = "CASE WHEN EXISTS (SELECT 1 FROM qc_piece_results r WHERE r.check_id = qc_checklists.check_id) THEN 'piece' ELSE 'aggregate' END";
+
+    // ── GET /api/admin/orders/{orderId}/qc/pieces ─────────────────────────────
+    // Rework queue and audit trail: every inspected piece, its current result and each inspection with who and when.
+    public function pieces(int $orderId)
+    {
+        if (! DB::table('orders')->where('order_id', $orderId)->exists()) {
+            return response()->json(['message' => 'Order not found.'], 404);
+        }
+        $rows = DB::table('qc_piece_results as r')
+            ->leftJoin('users as u', 'u.user_id', '=', 'r.inspected_by')
+            ->where('r.order_id', $orderId)->orderBy('r.id')
+            ->get(['r.id', 'r.check_id', 'r.piece_no', 'r.result', 'r.defect_code', 'r.notes', 'r.component', 'r.size_label', 'r.inspected_by', 'r.created_at', 'u.name as inspected_by_name']);
+        $pieces = [];
+        foreach ($rows as $r) {
+            $n = (int) $r->piece_no;
+            $pieces[$n] ??= ['piece_no' => $n, 'component' => null, 'size_label' => null, 'inspections' => []];
+            $pieces[$n]['component'] = $r->component ?? $pieces[$n]['component'];
+            $pieces[$n]['size_label'] = $r->size_label ?? $pieces[$n]['size_label'];
+            $pieces[$n]['current_result'] = $r->result;
+            $pieces[$n]['inspections'][] = ['check_id' => (int) $r->check_id, 'result' => $r->result, 'defect_code' => $r->defect_code, 'notes' => $r->notes,
+                'inspected_by' => $r->inspected_by, 'inspected_by_name' => $r->inspected_by_name, 'inspected_at' => $r->created_at];
+        }
+        ksort($pieces);
+
+        return response()->json([
+            'pieces' => array_values($pieces),
+            'pieces_to_redo' => self::failedPieceNumbers($orderId),
+            'progress' => \App\Services\ProductionStageService::qcProgress($orderId) + self::trackingSummary($orderId),
+        ]);
+    }
+
     // ── POST /api/admin/orders/{orderId}/qc ───────────────────────────────────
     // QCChecklist.jsx submits the checklist
     public function store(Request $request, int $orderId)
@@ -105,10 +205,13 @@ class QCChecklistController extends Controller
             ], fn ($v) => $v !== null));
         }
         $request->validate([
-            'pieces'               => 'nullable|array|min:1|max:500',
+            'pieces'               => 'required|array|min:1|max:500',
             'pieces.*.piece_no'    => 'required|integer|min:1',
             'pieces.*.result'      => 'required|in:pass,fail',
             'pieces.*.defect_code' => 'nullable|in:'.implode(',', self::DEFECT_CODES),
+            'pieces.*.notes'       => 'nullable|string|max:255',
+            'pieces.*.component'   => 'nullable|string|max:20',
+            'pieces.*.size_label'  => 'nullable|string|max:20',
             'items_checked'  => 'required|integer|min:1',
             // Passed and failed each fit within the sample; their sum must equal it (checked below).
             'items_passed'   => 'required|integer|min:0|lte:items_checked',
@@ -131,6 +234,8 @@ class QCChecklistController extends Controller
             'sleeve_dev_in'   => 'nullable|numeric|between:-99,99',
             'waist_dev_in'    => 'nullable|numeric|between:-99,99',
             'shoulder_dev_in' => 'nullable|numeric|between:-99,99',
+        ], [
+            'pieces.required' => 'List every piece you inspected (piece number and pass or fail). A batch count alone is no longer accepted.',
         ]);
 
         $itemsChecked = (int) $request->input('items_checked');
@@ -225,6 +330,9 @@ class QCChecklistController extends Controller
             }
 
             if ($pieceRows) {
+                if ($tagError = self::pieceTagError($orderId, $pieceRows)) {
+                    return response()->json(['message' => $tagError, 'errors' => ['pieces' => [$tagError]]], 422);
+                }
                 $beyond = array_values(array_filter(array_map(fn ($p) => (int) $p['piece_no'], $pieceRows), fn ($n) => $n > $before['required']));
                 if ($beyond) {
                     return response()->json(['message' => "Order #{$orderId} has {$before['required']} piece(s); piece {$beyond[0]} does not exist.",
@@ -266,7 +374,11 @@ class QCChecklistController extends Controller
                 $now = now();
                 DB::table('qc_piece_results')->insert(array_map(fn ($p) => [
                     'check_id' => $id, 'order_id' => $orderId, 'piece_no' => (int) $p['piece_no'], 'result' => $p['result'],
-                    'defect_code' => $p['result'] === 'fail' ? ($p['defect_code'] ?? null) : null, 'created_at' => $now, 'updated_at' => $now,
+                    'defect_code' => $p['result'] === 'fail' ? ($p['defect_code'] ?? null) : null,
+                    'inspected_by' => Auth::id(), 'notes' => $p['notes'] ?? null,
+                    'component' => ($p['component'] ?? '') !== '' ? $p['component'] : null,
+                    'size_label' => ($p['size_label'] ?? '') !== '' ? $p['size_label'] : null,
+                    'created_at' => $now, 'updated_at' => $now,
                 ], $pieceRows));
             }
 
@@ -320,6 +432,8 @@ class QCChecklistController extends Controller
             'pieces_remaining' => $progress['remaining'],
             'pieces_failed_total' => $progress['failed_total'],
             'pieces_to_redo'   => self::failedPieceNumbers($orderId),
+            'tracked_passed'   => self::trackingSummary($orderId)['tracked_passed'],
+            'aggregate_passed' => self::trackingSummary($orderId)['aggregate_passed'],
             'over_tolerance'   => $overTolerance,
             'advanced'         => $release['advanced'],
             'new_stage'        => $release['new_stage'],
@@ -344,7 +458,7 @@ class QCChecklistController extends Controller
             ->join('orders', 'orders.order_id', '=', 'qc_checklists.order_id')
             ->leftJoin('users', 'users.user_id', '=', 'qc_checklists.checked_by')
             ->select('qc_checklists.*', 'orders.garment_type', 'orders.status as order_status',
-                DB::raw("COALESCE(users.name, 'Unknown user') as checked_by_name"))
+                DB::raw("COALESCE(users.name, 'Unknown user') as checked_by_name"), DB::raw(self::TRACKING_SQL.' as tracking'))
             ->orderByDesc('qc_checklists.checked_at')->orderByDesc('qc_checklists.check_id');
         if ($request->filled('order_id')) $q->where('qc_checklists.order_id', (int) $request->input('order_id'));
         if ($request->filled('result'))   $q->where('qc_checklists.passed', $request->input('result') === 'passed' ? 1 : 0);

@@ -43,10 +43,9 @@ Route::middleware(['auth:sanctum', 'role:manager,owner', 'owner.readonly', 'auth
     Route::get('/orders/{id}/invoice-pdf', [OrderController::class, 'downloadInvoicePdf']);
     Route::get('/orders/{id}/spec-sheet', [OrderController::class, 'adminSpecSheet']);
 
-    // ── Order proposal + down payment (Oct 17 2026): manager sets date, total and down payment ──
+    // ── Order proposal: manager sets the promised date and total; payment is taken in full at delivery ──
     Route::get('/orders/{id}/suggested-date', [OrderProposalController::class, 'suggestedDate']);
     Route::post('/orders/{id}/propose', [OrderProposalController::class, 'propose']);
-    Route::post('/orders/{id}/down-payment', [OrderProposalController::class, 'recordDownPayment']);
 
     // ── Billing actions (Oct 14 2026): amounts come only from orders.agreed_total and recorded payments ──
     Route::post('/orders/{id}/invoice', [BillingController::class, 'issue']);

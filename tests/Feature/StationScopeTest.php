@@ -69,7 +69,7 @@ class StationScopeTest extends TestCase
     public function test_qc_is_rejected_unless_the_order_is_at_qc(): void
     {
         $this->actingAs($this->makeUser('staff', 'qc'), 'sanctum');
-        $pass = ['items_checked' => 10, 'items_passed' => 10, 'items_failed' => 0, 'stitching_ok' => true,
+        $pass = ['pieces' => array_map(fn ($n) => ['piece_no' => $n, 'result' => 'pass'], range(1, 10)), 'stitching_ok' => true,
                  'color_ok' => true, 'size_ok' => true, 'label_ok' => true, 'finish_ok' => true];
 
         $early = $this->order('cutting');
@@ -86,7 +86,7 @@ class StationScopeTest extends TestCase
         $this->actingAs($this->makeUser('staff', 'pattern'), 'sanctum');
         $order = $this->order();
         $this->log($order, 'cutting')->assertForbidden();
-        $this->postJson("/api/admin/orders/{$order}/qc", ['items_checked' => 10, 'items_passed' => 10, 'items_failed' => 0])->assertForbidden();
+        $this->postJson("/api/admin/orders/{$order}/qc", ['pieces' => [['piece_no' => 1, 'result' => 'pass']]])->assertForbidden();
         $this->postJson("/api/admin/orders/{$order}/defects", ['size' => 'M', 'qty' => 1, 'reason' => 'x'])->assertForbidden();
 
         $sewer = $this->makeUser('staff', 'sewing');
@@ -117,7 +117,6 @@ class StationScopeTest extends TestCase
         $order = $this->order('pending');
         $this->postJson('/api/admin/transactions', ['order_id' => $order, 'amount_paid' => 100])->assertForbidden();
         $this->getJson('/api/admin/transactions')->assertForbidden();
-        $this->postJson("/api/admin/orders/{$order}/down-payment", ['down_payment_amount' => 100])->assertForbidden();
         $this->postJson("/api/admin/orders/{$order}/propose", [])->assertForbidden();
         $this->postJson('/api/admin/inventory/stock-in', [])->assertForbidden();
         $this->getJson('/api/admin/delivery')->assertForbidden();

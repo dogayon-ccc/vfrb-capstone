@@ -115,7 +115,8 @@ class RoleMatrixSweepTest extends TestCase
             }
         }
 
-        $this->assertGreaterThan(50, $checked);
+        // Sanity floor so the sweep cannot pass by checking nothing (the manager-only down-payment route was removed Dec 2026).
+        $this->assertGreaterThan(40, $checked);
         $this->assertSame([], $offenders, "Station staff reached a manager-only route:\n" . implode("\n", $offenders));
     }
 }

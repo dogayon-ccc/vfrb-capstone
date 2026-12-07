@@ -18,7 +18,6 @@ class MarkPaidIdempotencyTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['vfrb.payment_policy' => 'legacy_down_payment']);
         $this->assertTestDatabase();
         $this->seedFixtureActors();
     }
@@ -27,7 +26,7 @@ class MarkPaidIdempotencyTest extends TestCase
     {
         $orderId = DB::table('orders')->insertGetId([
             'user_id' => 5, 'garment_type' => 'Polo Shirt', 'color' => 'Navy', 'quantity_ordered' => 100,
-            'order_type' => 'direct', 'status' => 'confirmed', 'qc_required' => 0, 'created_at' => now(), 'updated_at' => now(),
+            'order_type' => 'direct', 'status' => 'for_delivery', 'qc_required' => 0, 'created_at' => now(), 'updated_at' => now(),
             'agreed_total' => 50000,
         ], 'order_id');
         $id = DB::table('invoices')->insertGetId([
@@ -44,8 +43,8 @@ class MarkPaidIdempotencyTest extends TestCase
         $stale = Invoice::findOrFail($first->invoice_id);
         $billing = app(BillingService::class);
 
-        $a = $billing->markPaid($first, 1, 'cash', null, null);
-        $b = $billing->markPaid($stale, 1, 'cash', null, null);
+        $a = $billing->markPaid($first, 1, 'bank_transfer', null, null, 'BDO');
+        $b = $billing->markPaid($stale, 1, 'bank_transfer', null, null, 'BDO');
 
         $this->assertArrayHasKey('receipt', $a);
         $this->assertSame(409, $b['error'][1] ?? null);
@@ -59,7 +58,7 @@ class MarkPaidIdempotencyTest extends TestCase
         $stale = Invoice::findOrFail($first->invoice_id);
         $billing = app(BillingService::class);
 
-        $billing->markPaid($first, 1, 'cash', null, null);
+        $billing->markPaid($first, 1, 'bank_transfer', null, null, 'BDO');
         $result = $billing->void($stale);
 
         $this->assertSame(409, $result['error'][1] ?? null);
