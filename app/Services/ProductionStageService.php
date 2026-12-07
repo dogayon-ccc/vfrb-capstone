@@ -57,19 +57,16 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use App\Support\PaymentPolicy;
 
 class ProductionStageService
 {
-    // Stage sequence — mirrors ProductionController::STAGE_MAP exactly.
-    // Kept as a second copy (not a shared const) only because
-    // ProductionController::STAGE_MAP is still referenced directly by
-    // OutputLogController in a couple of read-only spots; both must be
-    // kept in sync if the sequence ever changes. Locked per master prompt.
+    // Stage sequence per VFRB (Dec 2026 interview): pattern, cutting, segregation, sewing. Mirrors ProductionController::STAGE_MAP.
     const STAGE_MAP = [
         'confirmed' => 'pattern',
-        'pattern' => 'segregation',
-        'segregation' => 'cutting',
-        'cutting' => 'sewing',
+        'pattern' => 'cutting',
+        'cutting' => 'segregation',
+        'segregation' => 'sewing',
         'sewing' => 'qc',
         'qc' => 'pressing',
         'pressing' => 'packing',
@@ -764,7 +761,7 @@ class ProductionStageService
     public function startProduction(int $orderId): void
     {
         $order = DB::table('orders')->where('order_id', $orderId)->first(['user_id', 'status', 'order_type', 'down_payment_received_at']);
-        if (! $order || $order->status !== 'confirmed' || ($order->order_type !== 'subcontract' && empty($order->down_payment_received_at))) {
+        if (! $order || $order->status !== 'confirmed' || (PaymentPolicy::downPaymentRequired($order) && empty($order->down_payment_received_at))) {
             return;
         }
         $this->moveStage($orderId, 'confirmed', 'pattern');

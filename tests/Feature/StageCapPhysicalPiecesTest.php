@@ -166,14 +166,14 @@ class StageCapPhysicalPiecesTest extends TestCase
         $id = $this->setOrder();
         $this->assertFalse($this->log($id, 'pattern', ['s' => 100, 'm' => 100])['error'] ?? false);
 
-        $this->atStage($id, 'segregation');
-        $this->assertFalse($this->log($id, 'segregation', ['s' => 100])['error'] ?? false);
-        $this->assertSame(100, (int) $this->tracking($id, 'segregation')->qty_completed);
-        $this->assertSame(200, (int) $this->tracking($id, 'segregation')->qty_target);
+        $this->atStage($id, 'cutting');
+        $this->assertFalse($this->log($id, 'cutting', ['s' => 100])['error'] ?? false);
+        $this->assertSame(100, (int) $this->tracking($id, 'cutting')->qty_completed);
+        $this->assertSame(200, (int) $this->tracking($id, 'cutting')->qty_target);
         $this->assertSame(200, (int) $this->tracking($id, 'pattern')->qty_completed, 'an earlier stage keeps its own total');
 
-        $this->assertTrue($this->log($id, 'segregation', ['s' => 1])['error'], 'segregation cannot pass the 100 S pieces the order has');
-        $this->assertFalse($this->log($id, 'segregation', ['m' => 100])['error'] ?? false);
+        $this->assertTrue($this->log($id, 'cutting', ['s' => 1])['error'], 'cutting cannot pass the 100 S pieces the order has');
+        $this->assertFalse($this->log($id, 'cutting', ['m' => 100])['error'] ?? false);
     }
 
     public function test_the_production_summary_reports_the_same_total_the_cap_enforces(): void

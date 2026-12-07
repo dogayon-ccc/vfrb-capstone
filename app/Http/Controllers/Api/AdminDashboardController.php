@@ -441,7 +441,7 @@ class AdminDashboardController extends Controller
 
     private function productionStaffDashboard($user, $now): array
     {
-        $STAGES = ['pattern','segregation','cutting','sewing','qc','pressing','packing'];
+        $STAGES = ['pattern','cutting','segregation','sewing','qc','pressing','packing'];
 
         // Orders whose CURRENT stage this staff member most recently logged.
         $myOrderIds = DB::table('orders')

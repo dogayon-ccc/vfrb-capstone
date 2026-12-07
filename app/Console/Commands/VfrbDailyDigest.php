@@ -331,7 +331,7 @@ class VfrbDailyDigest extends Command
     private function clientSupplyAlert(): int
     {
         $waiting = collect((new ClientMaterialService)->openOrders())
-            ->filter(fn ($o) => in_array($o['status'], ['confirmed', 'pattern', 'segregation', 'cutting'], true)
+            ->filter(fn ($o) => in_array($o['status'], ['confirmed', 'pattern', 'cutting'], true)
                 && ($o['short'] || $o['pending']));
         if ($waiting->isEmpty()) {
             return 0;

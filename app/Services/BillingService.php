@@ -16,6 +16,7 @@ use App\Models\SalesTransaction;
 use App\Support\Sql;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
+use App\Support\PaymentPolicy;
 
 class BillingService
 {
@@ -61,7 +62,7 @@ class BillingService
         return DB::transaction(function () use ($orderId, $amount, $method, $terms, $orNumber, $notes, $amountTotalInput, $userId, $referenceNo) {
             $order = DB::table('orders')
                 ->where('order_id', $orderId)
-                ->select('order_id', 'user_id', 'agreed_total', 'order_type')
+                ->select('order_id', 'user_id', 'agreed_total', 'order_type', 'status')
                 ->lockForUpdate()
                 ->first();
 
@@ -104,6 +105,23 @@ class BillingService
                 $cumulativePaid = (float) $existingTxn->amount_paid + $amount;
             }
 
+            // Full on delivery: money is taken once, for the whole balance, after the order is packed.
+            if (PaymentPolicy::fullOnDelivery() && $method !== 'not_yet_paid') {
+                $remaining = round($amountTotal - ($cumulativePaid - $amount), 2);
+                if (! in_array($order->status, ['for_delivery', 'completed'], true)) {
+                    return ['error' => [
+                        'message' => 'Payment is recorded in full once the order is packed and delivered. Order #'.$order->order_id.' is still in production.',
+                        'errors' => ['amount_paid' => ['The order is not ready for delivery yet.']],
+                    ]];
+                }
+                if (abs($amount - $remaining) > 0.004) {
+                    return ['error' => [
+                        'message' => 'VFRB takes one full payment on delivery. Record the whole balance of ₱'.number_format($remaining, 2).'.',
+                        'errors' => ['amount_paid' => ['Enter the full balance: ₱'.number_format($remaining, 2).'.']],
+                    ]];
+                }
+            }
+
             $balanceDue = max(0, round($amountTotal - $cumulativePaid, 2));
             $completionStatus = $balanceDue <= 0 ? 'completed' : 'processing';
 
@@ -144,7 +162,7 @@ class BillingService
                 AuditLog::record('payment_receipt_created', 'payment_receipts', (int) $receipt->receipt_id, $userId);
 
                 // A direct order's first real payment is its down payment, wherever recorded; subcontract orders pay at delivery.
-                $unlocked = $order->order_type !== 'subcontract' && DB::table('orders')->where('order_id', $order->order_id)->whereNull('down_payment_received_at')
+                $unlocked = PaymentPolicy::downPaymentRequired($order) && DB::table('orders')->where('order_id', $order->order_id)->whereNull('down_payment_received_at')
                     ->update(['down_payment_amount' => $amount, 'down_payment_received_at' => now(), 'updated_at' => now()]);
                 if ($unlocked) {
                     AuditLog::record('order_down_payment_received', 'orders', (int) $order->order_id, $userId);

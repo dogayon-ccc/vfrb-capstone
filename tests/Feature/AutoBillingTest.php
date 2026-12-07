@@ -20,6 +20,7 @@ class AutoBillingTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        config(['vfrb.payment_policy' => 'legacy_down_payment']);
         $this->seedFixtureActors();
         $this->assertTestDatabase();
         Sanctum::actingAs(User::findOrFail(1), ['*']);

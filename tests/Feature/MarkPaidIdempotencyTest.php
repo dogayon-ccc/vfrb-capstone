@@ -18,6 +18,7 @@ class MarkPaidIdempotencyTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        config(['vfrb.payment_policy' => 'legacy_down_payment']);
         $this->assertTestDatabase();
         $this->seedFixtureActors();
     }

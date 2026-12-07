@@ -45,6 +45,7 @@ class OrderLifecycleTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        config(['vfrb.payment_policy' => 'legacy_down_payment']);
         $this->seedFixtureActors();
         DB::table('approved_set_pairs')->insertOrIgnore(['top_garment' => 'Scrub Top', 'bottom_garment' => 'Scrub Pants', 'created_at' => now(), 'updated_at' => now()]);
     }

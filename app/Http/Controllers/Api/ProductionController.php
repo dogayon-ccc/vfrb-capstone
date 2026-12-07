@@ -57,15 +57,16 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use App\Support\PaymentPolicy;
 
 class ProductionController extends Controller
 {
-    // ── Stage sequence (locked — never reorder) ───────────────────────────────
+    // Stage sequence per VFRB (Dec 2026 interview): pattern, cutting, segregation, sewing. Keep in sync with ProductionStageService::STAGE_MAP.
     const STAGE_MAP = [
         'confirmed' => 'pattern',
-        'pattern' => 'segregation',
-        'segregation' => 'cutting',
-        'cutting' => 'sewing',
+        'pattern' => 'cutting',
+        'cutting' => 'segregation',
+        'segregation' => 'sewing',
         'sewing' => 'qc',
         'qc' => 'pressing',
         'pressing' => 'packing',
@@ -105,7 +106,7 @@ class ProductionController extends Controller
 
         $stageNames = array_keys(array_filter(self::STAGE_MAP, fn ($v) => $v !== 'for_delivery'));
         // All 7 production stages
-        $productionStages = ['pattern', 'segregation', 'cutting', 'sewing', 'qc', 'pressing', 'packing'];
+        $productionStages = ['pattern', 'cutting', 'segregation', 'sewing', 'qc', 'pressing', 'packing'];
 
         $physicalPieces = ProductionStageService::physicalPieces($orderId);
         $stages = [];
@@ -150,7 +151,7 @@ class ProductionController extends Controller
         if (! $nextStage) {
             return response()->json(['message' => "Order status '{$order->status}' cannot be advanced."], 422);
         }
-        if ($order->order_type !== 'subcontract' && empty($order->down_payment_received_at)) {
+        if (PaymentPolicy::downPaymentRequired($order) && empty($order->down_payment_received_at)) {
             return response()->json(['message' => "Production cannot start on order #{$orderId} until the down payment is recorded."], 422);
         }
 

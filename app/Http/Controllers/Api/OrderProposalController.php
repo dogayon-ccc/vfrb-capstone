@@ -18,6 +18,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use App\Support\PaymentPolicy;
 
 // The proposal exchange (VFRB proposes a delivery date and total, the customer accepts or declines) and the down payment that follows.
 class OrderProposalController extends Controller
@@ -122,6 +123,9 @@ class OrderProposalController extends Controller
         if (! $order) {
             return response()->json(['message' => 'Order not found.'], 404);
         }
+        if (PaymentPolicy::fullOnDelivery()) {
+            return response()->json(['message' => 'VFRB no longer takes down payments. Payment is recorded in full once the order is delivered.'], 422);
+        }
         $request->validate([
             'down_payment_amount' => 'required|numeric|min:0.01',
             'payment_method' => 'nullable|in:cash,gcash,ewallet,bank_transfer',
@@ -214,12 +218,12 @@ class OrderProposalController extends Controller
         AuditLog::record('order_status_changed', 'orders', $id);
 
         $stockNote = app(MaterialShortageService::class)->summary($id);
-        // Subcontract orders are paid at delivery, so they go straight into production.
-        $subcontract = $order->order_type === 'subcontract';
+        // Orders paid at delivery (all of them under full_on_delivery, subcontract always) go straight into production.
+        $subcontract = ! PaymentPolicy::downPaymentRequired($order);
         (new ProductionStageService)->startProduction($id);
-        $managerIds = $this->notifyManagers($id, "Customer accepted the proposal for order #{$id}. ".($subcontract ? 'Subcontract order: production started; payment is due at delivery.' : 'Order confirmed; waiting for the down payment.').($stockNote ? " {$stockNote}" : ''));
+        $managerIds = $this->notifyManagers($id, "Customer accepted the proposal for order #{$id}. ".($subcontract ? 'Production started; payment is due in full at delivery.' : 'Order confirmed; waiting for the down payment.').($stockNote ? " {$stockNote}" : ''));
         EmailNotify::users($managerIds, new PortalMailNotification(
-            "Proposal accepted: order #{$id}", [$subcontract ? "The customer accepted the proposal for order #{$id}. Production has started; payment is due at delivery." : "The customer accepted the proposal for order #{$id}. Record the down payment before production starts."],
+            "Proposal accepted: order #{$id}", [$subcontract ? "The customer accepted the proposal for order #{$id}. Production has started; payment is due in full at delivery." : "The customer accepted the proposal for order #{$id}. Record the down payment before production starts."],
             'Open order', "/admin/orders/{$id}"));
         EmailNotify::users([$order->user_id], new OrderStatusNotification($id, 'confirmed'));
 

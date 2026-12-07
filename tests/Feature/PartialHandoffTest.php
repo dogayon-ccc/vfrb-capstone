@@ -56,56 +56,56 @@ class PartialHandoffTest extends TestCase
     public function test_a_downstream_stage_can_start_on_pieces_the_upstream_stage_has_released(): void
     {
         $this->log('pattern', 40)->assertCreated();
-        $this->log('segregation', 30)->assertCreated();
+        $this->log('cutting', 30)->assertCreated();
 
-        $this->assertSame(30, $this->done('segregation'));
+        $this->assertSame(30, $this->done('cutting'));
         $this->assertSame('pattern', $this->orderStatus());
     }
 
     public function test_a_downstream_stage_cannot_record_more_than_the_upstream_stage_released(): void
     {
         $this->log('pattern', 40)->assertCreated();
-        $this->log('segregation', 30)->assertCreated();
+        $this->log('cutting', 30)->assertCreated();
 
-        $r = $this->log('segregation', 11)->assertStatus(422);
+        $r = $this->log('cutting', 11)->assertStatus(422);
         $this->assertStringContainsString('only take 10 more pieces released by Pattern', $r->json('message'));
-        $this->assertSame(30, $this->done('segregation'));
-        $this->assertSame(1, DB::table('daily_output_logs')->where(['order_id' => 1, 'stage' => 'segregation'])->count());
+        $this->assertSame(30, $this->done('cutting'));
+        $this->assertSame(1, DB::table('daily_output_logs')->where(['order_id' => 1, 'stage' => 'cutting'])->count());
 
-        $this->log('segregation', 10)->assertCreated();
-        $this->assertSame(40, $this->done('segregation'));
+        $this->log('cutting', 10)->assertCreated();
+        $this->assertSame(40, $this->done('cutting'));
     }
 
     public function test_a_stage_with_nothing_released_keeps_the_old_refusal(): void
     {
-        $this->log('cutting', 5)->assertStatus(422)->assertJson(['message' => "Order is at stage 'pattern', not 'cutting'."]);
-        $this->log('segregation', 5)->assertStatus(422);
+        $this->log('segregation', 5)->assertStatus(422)->assertJson(['message' => "Order is at stage 'pattern', not 'segregation'."]);
+        $this->log('cutting', 5)->assertStatus(422);
         $this->assertSame(0, DB::table('daily_output_logs')->where('order_id', 1)->where('stage', '!=', 'pattern')->count());
     }
 
     public function test_repeated_partial_handoffs_keep_the_balances_right(): void
     {
         $this->log('pattern', 40)->assertCreated();
-        $this->log('segregation', 25)->assertCreated();
+        $this->log('cutting', 25)->assertCreated();
         $this->log('pattern', 20)->assertCreated();
-        $this->log('segregation', 35)->assertCreated();
-        $this->log('cutting', 30)->assertCreated();
+        $this->log('cutting', 35)->assertCreated();
+        $this->log('segregation', 30)->assertCreated();
 
-        $this->assertSame([60, 60, 30], [$this->done('pattern'), $this->done('segregation'), $this->done('cutting')]);
-        $this->assertSame(0, $this->stageRow('segregation')['available']);
-        $this->assertSame(30, $this->stageRow('cutting')['available']);
-        $this->assertSame(60, $this->stageRow('cutting')['released']);
+        $this->assertSame([60, 60, 30], [$this->done('pattern'), $this->done('cutting'), $this->done('segregation')]);
+        $this->assertSame(0, $this->stageRow('cutting')['available']);
+        $this->assertSame(30, $this->stageRow('segregation')['available']);
+        $this->assertSame(60, $this->stageRow('segregation')['released']);
         $this->assertSame(40, $this->stageRow('pattern')['available']);
-        $this->log('cutting', 31)->assertStatus(422);
-        $this->log('segregation', 1)->assertStatus(422);
+        $this->log('segregation', 31)->assertStatus(422);
+        $this->log('cutting', 1)->assertStatus(422);
     }
 
     public function test_each_stage_is_limited_by_the_stage_right_before_it_not_only_the_first(): void
     {
         $this->log('pattern', 100)->assertCreated();
-        $this->assertSame('segregation', $this->orderStatus());
-        $this->log('segregation', 20)->assertCreated();
+        $this->assertSame('cutting', $this->orderStatus());
         $this->log('cutting', 20)->assertCreated();
+        $this->log('segregation', 20)->assertCreated();
         $this->log('sewing', 21)->assertStatus(422);
         $this->log('sewing', 20)->assertCreated();
         $this->assertSame(20, $this->done('sewing'));
@@ -114,15 +114,15 @@ class PartialHandoffTest extends TestCase
     public function test_the_order_only_moves_on_when_its_current_stage_is_complete_and_keeps_downstream_progress(): void
     {
         $this->log('pattern', 60)->assertCreated();
-        $this->log('segregation', 60)->assertCreated();
+        $this->log('cutting', 60)->assertCreated();
         $this->assertSame('pattern', $this->orderStatus());
 
-        $this->log('pattern', 40)->assertCreated()->assertJson(['advanced' => true, 'new_status' => 'segregation']);
-        $this->assertSame('segregation', $this->orderStatus());
-        $this->assertSame(60, $this->done('segregation'));
-        $this->assertSame(40, $this->stageRow('segregation')['available']);
+        $this->log('pattern', 40)->assertCreated()->assertJson(['advanced' => true, 'new_status' => 'cutting']);
+        $this->assertSame('cutting', $this->orderStatus());
+        $this->assertSame(60, $this->done('cutting'));
+        $this->assertSame(40, $this->stageRow('cutting')['available']);
 
-        $this->log('segregation', 40)->assertCreated()->assertJson(['advanced' => true, 'new_status' => 'cutting']);
+        $this->log('cutting', 40)->assertCreated()->assertJson(['advanced' => true, 'new_status' => 'segregation']);
     }
 
     public function test_a_stage_cannot_log_ahead_of_a_complete_stage_still_held_by_its_gate(): void
@@ -132,12 +132,12 @@ class PartialHandoffTest extends TestCase
             'customer_accepted' => 1, 'created_at' => now(), 'updated_at' => now()]);
 
         $this->log('pattern', 50)->assertCreated();
-        $this->log('segregation', 50)->assertCreated();
+        $this->log('cutting', 50)->assertCreated();
         $this->log('pattern', 50)->assertCreated()->assertJson(['materials_blocked' => true, 'advanced' => false]);
 
         $this->assertSame('pattern', $this->orderStatus());
-        $this->log('segregation', 1)->assertStatus(422);
-        $this->assertSame(50, $this->done('segregation'));
+        $this->log('cutting', 1)->assertStatus(422);
+        $this->assertSame(50, $this->done('cutting'));
     }
 
     public function test_a_hundred_sets_are_two_hundred_pieces_for_production_and_one_hundred_for_billing(): void
@@ -165,11 +165,11 @@ class PartialHandoffTest extends TestCase
 
         $log = fn (string $stage, array $q) => $this->postJson('/api/admin/output-logs', ['order_id' => $id, 'stage' => $stage, 'log_date' => now()->toDateString()] + $q);
         $log('pattern', ['qty_s' => 100, 'qty_m' => 100])->assertCreated()->assertJson(['advanced' => true, 'stage_total' => 200]);
-        $log('segregation', ['qty_s' => 50])->assertCreated();
-        $log('segregation', ['qty_s' => 51])->assertStatus(422);          // size S holds 100 pieces, 50 are already logged
-        $log('segregation', ['qty_m' => 100, 'qty_s' => 50])->assertCreated()->assertJson(['advanced' => true]);
+        $log('cutting', ['qty_s' => 50])->assertCreated();
+        $log('cutting', ['qty_s' => 51])->assertStatus(422);          // size S holds 100 pieces, 50 are already logged
+        $log('cutting', ['qty_m' => 100, 'qty_s' => 50])->assertCreated()->assertJson(['advanced' => true]);
 
-        $this->assertSame(200, (int) DB::table('order_production_tracking')->where(['order_id' => $id, 'stage' => 'segregation'])->value('qty_completed'));
+        $this->assertSame(200, (int) DB::table('order_production_tracking')->where(['order_id' => $id, 'stage' => 'cutting'])->value('qty_completed'));
         $this->assertSame(100, (int) DB::table('orders')->where('order_id', $id)->value('quantity_ordered'));
         $this->assertSame(250000.0, (float) DB::table('orders')->where('order_id', $id)->value('agreed_total'));
     }

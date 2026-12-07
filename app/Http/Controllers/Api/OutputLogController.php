@@ -33,6 +33,7 @@ use App\Services\ProductionStageService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use App\Support\PaymentPolicy;
 
 class OutputLogController extends Controller
 {
@@ -77,7 +78,7 @@ class OutputLogController extends Controller
         if (!$order) {
             return response()->json(['message' => 'Order not found.'], 404);
         }
-        if ($order->order_type !== 'subcontract' && empty($order->down_payment_received_at)) {
+        if (PaymentPolicy::downPaymentRequired($order) && empty($order->down_payment_received_at)) {
             return response()->json(['message' => "Production cannot start on order #{$order->order_id} until the down payment is recorded."], 422);
         }
 
@@ -237,7 +238,7 @@ class OutputLogController extends Controller
                 DB::raw('MAX(log_date)         as last_logged')
             )
             ->groupBy('stage')
-            ->orderByRaw("CASE stage WHEN 'pattern' THEN 1 WHEN 'segregation' THEN 2 WHEN 'cutting' THEN 3 WHEN 'sewing' THEN 4 WHEN 'qc' THEN 5 WHEN 'pressing' THEN 6 WHEN 'packing' THEN 7 END")
+            ->orderByRaw("CASE stage WHEN 'pattern' THEN 1 WHEN 'cutting' THEN 2 WHEN 'segregation' THEN 3 WHEN 'sewing' THEN 4 WHEN 'qc' THEN 5 WHEN 'pressing' THEN 6 WHEN 'packing' THEN 7 END")
             ->get();
 
         return response()->json([

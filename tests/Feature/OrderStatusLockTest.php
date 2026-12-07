@@ -18,6 +18,7 @@ class OrderStatusLockTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        config(['vfrb.payment_policy' => 'legacy_down_payment']);
         $this->assertTestDatabase();
         $this->seedFixtureActors();
         Sanctum::actingAs(User::findOrFail(1), ['*']);
@@ -87,7 +88,7 @@ class OrderStatusLockTest extends TestCase
         DB::table('order_production_tracking')->updateOrInsert(['order_id' => 1, 'stage' => 'pattern'],
             ['qty_target' => $target, 'qty_completed' => $target, 'updated_at' => now()]);
         $this->postJson('/api/admin/orders/1/advance')->assertOk();
-        $this->assertSame('segregation', $this->statusOf(1));
+        $this->assertSame('cutting', $this->statusOf(1));
     }
 
     public function test_completed_and_cancelled_orders_are_fully_read_only(): void

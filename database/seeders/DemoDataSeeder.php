@@ -14,7 +14,7 @@ class DemoDataSeeder extends Seeder
 {
     public const PASSWORD = 'VfrbDemo2026!';
 
-    private const STAGES = ['pattern', 'segregation', 'cutting', 'sewing', 'qc', 'pressing', 'packing'];
+    private const STAGES = ['pattern', 'cutting', 'segregation', 'sewing', 'qc', 'pressing', 'packing'];
 
     private const CUSTOMERS = [
         ['Ana Villanueva',  'ana.villanueva',  'school',       'Sta. Clara Learning Center'],

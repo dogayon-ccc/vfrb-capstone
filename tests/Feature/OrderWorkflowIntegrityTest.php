@@ -17,11 +17,12 @@ class OrderWorkflowIntegrityTest extends TestCase
     use DatabaseTransactions;
     use FixtureActors;
 
-    private const STAGES = ['pattern', 'segregation', 'cutting', 'sewing', 'qc', 'pressing', 'packing'];
+    private const STAGES = ['pattern', 'cutting', 'segregation', 'sewing', 'qc', 'pressing', 'packing'];
 
     protected function setUp(): void
     {
         parent::setUp();
+        config(['vfrb.payment_policy' => 'legacy_down_payment']);
         $this->seedFixtureActors();
         // Never write test rows to the hosted database.
         $this->assertTestDatabase();
@@ -97,7 +98,7 @@ class OrderWorkflowIntegrityTest extends TestCase
 
         // Retrying with the actuals releases the hold without logging pieces again.
         $this->log($id, 'pattern', 100, ['material_actuals' => [['material_id' => $mat, 'qty_used' => 0]]])
-            ->assertCreated()->assertJson(['advanced' => true, 'new_status' => 'segregation']);
+            ->assertCreated()->assertJson(['advanced' => true, 'new_status' => 'cutting']);
         $this->assertSame(1, DB::table('daily_output_logs')->where(['order_id' => $id, 'stage' => 'pattern'])->count());
     }
 
@@ -105,7 +106,7 @@ class OrderWorkflowIntegrityTest extends TestCase
     {
         $this->actAs(1);
         $id = $this->order('cutting');
-        $this->complete($id, ['pattern', 'segregation']);
+        $this->complete($id, ['pattern']);
 
         $this->log($id, 'cutting', 60)->assertCreated();
         $this->log($id, 'cutting', 60)->assertStatus(422)->assertJsonFragment(['message' => 'Cutting is at 60/100; only 40 more pieces can be logged.']);
@@ -116,7 +117,7 @@ class OrderWorkflowIntegrityTest extends TestCase
     {
         $this->actAs(1);
         $id = $this->order('cutting');
-        $this->complete($id, ['pattern', 'segregation']);
+        $this->complete($id, ['pattern']);
 
         $this->log($id, 'cutting', -5)->assertStatus(422)->assertJsonValidationErrors('qty_m');
         $this->log($id, 'cutting', 10, ['qty_s' => -10])->assertStatus(422)->assertJsonValidationErrors('qty_s');
@@ -132,7 +133,7 @@ class OrderWorkflowIntegrityTest extends TestCase
     {
         $this->actAs(1);
         $id = $this->order('qc');
-        $this->complete($id, ['pattern', 'segregation', 'cutting', 'sewing']);
+        $this->complete($id, ['pattern', 'cutting', 'segregation', 'sewing']);
 
         $this->postJson("/api/admin/orders/{$id}/advance")->assertStatus(422)->assertJson(['incomplete_stages' => ['QC 0/100']]);
         $this->assertSame('qc', DB::table('orders')->where('order_id', $id)->value('status'));
@@ -145,7 +146,7 @@ class OrderWorkflowIntegrityTest extends TestCase
     {
         $this->actAs(1);
         $id = $this->order('pressing');
-        $this->complete($id, ['pattern', 'segregation', 'cutting', 'sewing']); // QC left at 0/100
+        $this->complete($id, ['pattern', 'cutting', 'segregation', 'sewing']); // QC left at 0/100
 
         $this->log($id, 'pressing', 100)->assertStatus(422)
             ->assertJsonFragment(['message' => 'Size M: only 0 more can be logged at Pressing (QC has finished 0; Pressing has 0).']);
@@ -156,7 +157,7 @@ class OrderWorkflowIntegrityTest extends TestCase
     {
         $this->actAs(1);
         $id = $this->order('completed');
-        $this->complete($id, ['pattern', 'segregation', 'cutting', 'sewing', 'packing']); // QC and Pressing 0/100
+        $this->complete($id, ['pattern', 'cutting', 'segregation', 'sewing', 'packing']); // QC and Pressing 0/100
         $t = $this->delivery($id, '12 Rizal St, Muntinlupa');
 
         $this->patchJson("/api/admin/delivery/{$t}/delivered")->assertStatus(422)
