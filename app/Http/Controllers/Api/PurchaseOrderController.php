@@ -129,22 +129,27 @@ class PurchaseOrderController extends Controller
     {
         $request->validate([
             'supplier_id' => 'required|integer|exists:suppliers,supplier_id',
-            'items' => 'required|array|min:1',
+            'items' => 'required|array|min:1|max:100',
             'items.*.material_id' => 'required|integer|exists:materials,material_id',
-            'items.*.qty' => 'required|numeric|min:0.01',
-            'items.*.unit_cost' => 'required|numeric|min:0',
+            'items.*.qty' => 'required|numeric|decimal:0,2|min:0.01|max:99999999.99',
+            'items.*.unit_cost' => 'required|numeric|decimal:0,2|min:0|max:99999999.99',
             'expected_delivery_date' => 'nullable|date',
             'order_id' => 'nullable|integer|exists:orders,order_id',
             'order_color_hex' => 'nullable|regex:/^#[0-9A-Fa-f]{6}$/', // real hex, not just 7 chars
             'notes' => 'nullable|string|max:1000',
         ]);
 
-        $total = collect($request->input('items'))
-            ->sum(fn ($i) => $i['qty'] * $i['unit_cost']);
+        // Whole centavos, so the total is exact and cannot overflow purchase_orders.total_amount (decimal 12,2).
+        $totalCents = collect($request->input('items'))->sum(fn ($i) => (int) round((int) round((float) $i['qty'] * 100) * (int) round((float) $i['unit_cost'] * 100) / 100));
+        if ($totalCents > 99999999999999) {
+            return response()->json(['message' => 'The order total is too large. Split it into smaller purchase orders.', 'errors' => ['items' => ['The order total is too large.']]], 422);
+        }
+        $total = number_format($totalCents / 100, 2, '.', '');
 
         $poNumber = 'PO-'.now()->format('Ymd').'-'.strtoupper(substr(uniqid(), -5));
 
-        $id = DB::table('purchase_orders')->insertGetId([
+        $id = DB::transaction(function () use ($request, $poNumber, $total) {
+            $id = DB::table('purchase_orders')->insertGetId([
             'po_number' => $poNumber,
             'supplier_id' => $request->input('supplier_id'),
             'created_by' => Auth::id(),
@@ -160,17 +165,19 @@ class PurchaseOrderController extends Controller
             'updated_at' => now(),
         ], 'po_id');
 
-        $now = now();
-        DB::table('purchase_order_items')->insert(
-            collect($request->input('items'))->map(fn ($i) => [
-                'po_id' => $id,
-                'material_id' => $i['material_id'],
-                'qty' => $i['qty'],
-                'unit_cost' => $i['unit_cost'],
-                'created_at' => $now,
-                'updated_at' => $now,
-            ])->all()
-        );
+            DB::table('purchase_order_items')->insert(
+                collect($request->input('items'))->map(fn ($i) => [
+                    'po_id' => $id,
+                    'material_id' => $i['material_id'],
+                    'qty' => $i['qty'],
+                    'unit_cost' => $i['unit_cost'],
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ])->all()
+            );
+
+            return $id;
+        });
 
         Cache::forget('dashboard_stats');
 
@@ -355,7 +362,7 @@ class PurchaseOrderController extends Controller
     {
         $request->validate([
             'material_id' => 'required|integer|exists:materials,material_id',
-            'qty_needed' => 'required|numeric|min:0.01',
+            'qty_needed' => 'required|numeric|decimal:0,4|min:0.01|max:999999.9999',
             'needed_by_date' => 'nullable|date',
         ]);
 
@@ -393,7 +400,7 @@ class PurchaseOrderController extends Controller
         $request->validate([
             'supplier_id' => 'required|integer|exists:suppliers,supplier_id',
             'unit_price' => 'required|numeric|min:0.01', // was min:0 — a supplier quote is never free
-            'qty_available' => 'required|numeric|min:0.01',
+            'qty_available' => 'required|numeric|decimal:0,4|min:0.01|max:999999.9999',
             'lead_time_days' => 'required|integer|min:1',
             'notes' => 'nullable|string|max:1000',
         ]);

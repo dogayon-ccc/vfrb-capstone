@@ -54,7 +54,7 @@ class PhysicalCountController extends Controller
     {
         $request->validate([
             'material_id' => 'required|integer|exists:materials,material_id',
-            'counted_qty' => 'required|numeric|min:0',
+            'counted_qty' => 'required|numeric|decimal:0,2|min:0|max:99999999.99',
             'notes' => 'nullable|string|max:1000',
             'counted_at' => 'nullable|date',
         ]);

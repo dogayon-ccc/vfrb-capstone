@@ -37,7 +37,7 @@ class ClientMaterialController extends Controller
         $data = $request->validate([
             'type'        => 'required|in:received,wastage,returned',
             'material_id' => 'required|integer|exists:materials,material_id',
-            'qty'         => 'required|numeric|min:0.01',
+            'qty'         => 'required|numeric|decimal:0,4|min:0.01|max:99999999.9999',
             'note'        => 'required_unless:type,received|nullable|string|max:255',
         ], [
             'note.required_unless' => 'Say what happened; the client sees wastage and returns on their slip.',

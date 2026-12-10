@@ -191,8 +191,8 @@ class InventoryController extends Controller
             'category'          => 'required|string|max:50',
             'unit'              => 'required|string|max:20',
             'opening_stock'     => 'nullable|numeric|min:0',
-            'reorder_threshold' => 'required|numeric|min:0',
-            'unit_cost'         => 'required|numeric|min:0',
+            'reorder_threshold' => 'required|numeric|decimal:0,2|min:0|max:99999999.99',
+            'unit_cost'         => 'required|numeric|decimal:0,2|min:0|max:99999999.99',
             'ownership'         => 'sometimes|in:vfrb,client',
         ]);
 
@@ -264,8 +264,8 @@ class InventoryController extends Controller
             'material_name'     => 'sometimes|string|max:100',
             'category'          => 'sometimes|string|max:50',
             'unit'              => 'sometimes|string|max:20',
-            'reorder_threshold' => 'sometimes|numeric|min:0',
-            'unit_cost'         => 'sometimes|numeric|min:0',
+            'reorder_threshold' => 'sometimes|numeric|decimal:0,2|min:0|max:99999999.99',
+            'unit_cost'         => 'sometimes|numeric|decimal:0,2|min:0|max:99999999.99',
             'ownership'         => 'sometimes|in:vfrb,client',
         ]);
 
@@ -459,7 +459,7 @@ class InventoryController extends Controller
         }
 
         $request->validate([
-            'quantity'  => 'required|numeric|min:0.01',
+            'quantity'  => 'required|numeric|decimal:0,2|min:0.01|max:99999999.99',
             'reason'    => 'nullable|string|max:255',
             'issued_to' => 'nullable|string|max:120', // stock-out accountability: department or employee who received it
         ]);
