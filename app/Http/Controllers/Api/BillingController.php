@@ -196,9 +196,16 @@ class BillingController extends Controller
             ->groupBy(fn ($m) => strtoupper($m->size_label))
             ->map(fn ($rows) => (int) $rows->sum('qty'));
 
+        // Billed unit: what the accepted quotation says, else "set" for an order that keeps both a top and a bottom size matrix.
+        $quoted = DB::table('order_quotations')->where('order_id', $invoice->order_id)->where('status', 'accepted')->value('billable_unit');
+        $pieceKinds = DB::table('measurements')->where('order_id', $invoice->order_id)->whereNotNull('piece')->distinct()->pluck('piece')->all();
+        $billedUnit = in_array($quoted, ['set', 'piece'], true) ? $quoted : (in_array('top', $pieceKinds, true) && in_array('bottom', $pieceKinds, true) ? 'set' : 'piece');
+
         return $this->render($request, 'billing.invoice', "{$invoice->invoice_number}", [
             'invoice' => $invoice,
             'order' => $order,
+            'billedUnit' => $billedUnit,
+            'physicalPieces' => \App\Services\ProductionStageService::physicalPieces((int) $invoice->order_id),
             'sizes' => $sizes,
             'receipts' => PaymentReceipt::where('order_id', $invoice->order_id)->orderBy('paid_at')->get(),
             'paid' => $this->billing->paidToDate($invoice->order_id),

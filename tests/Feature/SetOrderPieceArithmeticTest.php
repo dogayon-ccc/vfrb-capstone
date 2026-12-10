@@ -97,4 +97,19 @@ class SetOrderPieceArithmeticTest extends TestCase
         $row = collect($this->getJson('/api/admin/delivery?per_page=100')->assertOk()->json('data'))->firstWhere('order_id', $id);
         $this->assertSame([100, 200], [$row['quantity_ordered'], $row['physical_pieces']]);
     }
+
+    public function test_the_invoice_of_a_set_order_bills_sets_and_lists_every_piece(): void
+    {
+        [$id, $t] = $this->packedSetOrder();
+        $this->patchJson("/api/admin/delivery/{$t}/status", ['delivery_status' => 'delivered', 'delivered_qty' => 100])->assertOk();
+        $this->patchJson("/api/admin/delivery/{$t}/status", ['delivery_status' => 'delivered', 'delivered_qty' => 100])->assertOk();
+        $invoiceId = DB::table('invoices')->where('order_id', $id)->value('invoice_id');
+
+        $html = $this->get("/api/admin/invoices/{$invoiceId}/document?format=html")->assertOk()->getContent();
+
+        $this->assertStringContainsString('Unit price (per set)', $html);
+        $this->assertStringContainsString('Total (100 sets)', $html);
+        $this->assertMatchesRegularExpression('/Total pieces<\/td><td class="num"[^>]*>200 pcs/', $html);
+        $this->assertStringNotContainsString('Down payment paid', $html);
+    }
 }

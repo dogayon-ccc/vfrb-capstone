@@ -1,5 +1,5 @@
 {{-- Invoice for one order. Every amount is a recorded value: total = invoices.total_amount (frozen
-     orders.agreed_total), paid = recorded payments. Unit price is that total divided by the pieces ordered;
+     orders.agreed_total), paid = recorded payments. Unit price is that total divided by the billed units (sets or pieces);
      no line pricing is computed here. $amounts = false (customer copy) leaves every amount out. --}}
 @extends('billing.layout')
 @php
@@ -8,6 +8,8 @@
   $earlier = round($paid - $receipts->sum('amount'), 2); // payments recorded before receipts existed
   $qty  = (int) $order->quantity_ordered;
   $unit = $qty > 0 ? round($invoice->total_amount / $qty, 2) : null;
+  $word = ($billedUnit ?? 'piece') === 'set' ? 'set' : 'pc';
+  $pieces = (int) ($physicalPieces ?? $qty);
   $dpDate = $order->down_payment_received_at ? \Carbon\Carbon::parse($order->down_payment_received_at) : null;
   $dpPaid = $dpDate ? (float) $order->down_payment_amount : 0.0;
   // The down payment is recorded on the order, not in sales_transactions, so it is subtracted here as well.
@@ -57,15 +59,15 @@
       @empty
         <tr><td>All sizes</td><td class="num">{{ number_format($qty) }} pcs</td></tr>
       @endforelse
-      <tr><td style="font-weight:700;">Total pieces</td><td class="num" style="font-weight:700;">{{ number_format($qty) }} pcs</td></tr>
+      <tr><td style="font-weight:700;">Total pieces</td><td class="num" style="font-weight:700;">{{ number_format($pieces) }} pcs</td></tr>
     </tbody>
   </table>
 
   @if($amounts)
   <table class="totals">
-    <tr><td>Unit price</td><td class="num">{{ $unit !== null ? $peso($unit) : '—' }}</td></tr>
-    <tr><td>Total ({{ number_format($qty) }} pcs)</td><td class="num">{{ $peso($invoice->total_amount) }}</td></tr>
-    <tr><td>Down payment paid</td><td class="num">{{ $dpDate ? '− ' . $peso($dpPaid) : 'Not yet received' }}</td></tr>
+    <tr><td>Unit price (per {{ $word }})</td><td class="num">{{ $unit !== null ? $peso($unit) : '—' }}</td></tr>
+    <tr><td>Total ({{ number_format($qty) }} {{ $word }}{{ $qty === 1 ? '' : 's' }})</td><td class="num">{{ $peso($invoice->total_amount) }}</td></tr>
+    @if($dpDate)<tr><td>Down payment paid</td><td class="num">− {{ $peso($dpPaid) }}</td></tr>@endif
     <tr><td>Other payments received</td><td class="num">− {{ $peso($paid) }}</td></tr>
     <tr class="grand"><td>Balance due</td><td class="num">{{ $peso($balance) }}</td></tr>
   </table>
