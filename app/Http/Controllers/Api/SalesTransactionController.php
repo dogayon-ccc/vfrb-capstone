@@ -100,7 +100,7 @@ class SalesTransactionController extends Controller
     {
         $request->validate([
             'order_id' => 'required|integer|exists:orders,order_id',
-            'amount_paid' => 'required|numeric|min:0.01',
+            'amount_paid' => 'required|numeric|decimal:0,2|min:0.01|max:99999999.99',
             'payment_method' => 'required|in:bank_transfer',
             'bank' => 'required|in:'.implode(',', BillingService::BANKS),
             'payment_terms' => 'nullable|in:full_payment',
@@ -109,7 +109,7 @@ class SalesTransactionController extends Controller
             // Required only for an order's first payment — enforced below,
             // not here, because "required" depends on whether a
             // sales_transactions row already exists for this order.
-            'amount_total' => 'nullable|numeric|min:0.01',
+            'amount_total' => 'nullable|numeric|decimal:0,2|min:0.01|max:99999999.99',
             'reference_no' => 'nullable|string|max:50',
         ]);
 

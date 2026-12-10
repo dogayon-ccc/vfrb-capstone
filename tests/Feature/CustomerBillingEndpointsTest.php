@@ -65,4 +65,17 @@ class CustomerBillingEndpointsTest extends TestCase
         $this->getJson("/api/customer/orders/{$id}/billing")->assertNotFound();
         $this->getJson('/api/customer/orders/999999999/billing')->assertNotFound();
     }
+
+    public function test_a_payment_amount_with_more_than_two_decimals_or_absurd_size_is_refused_and_nothing_is_saved(): void
+    {
+        $id = $this->order('for_delivery', ['agreed_total' => 100, 'promised_date' => now()->addDays(14)->toDateString()]);
+        Sanctum::actingAs(User::findOrFail(1), ['*']);
+
+        foreach (['100.004', '100.001', '1e2x', '999999999.99', '-100', '0'] as $bad) {
+            $this->postJson('/api/admin/transactions', ['order_id' => $id, 'amount_paid' => $bad, 'payment_method' => 'bank_transfer', 'bank' => 'BDO'])->assertStatus(422);
+        }
+        $this->assertSame(0, DB::table('sales_transactions')->where('order_id', $id)->count());
+        $this->assertSame(0, DB::table('payment_receipts')->where('order_id', $id)->count());
+        $this->postJson('/api/admin/transactions', ['order_id' => $id, 'amount_paid' => '100.00', 'payment_method' => 'bank_transfer', 'bank' => 'BDO'])->assertCreated();
+    }
 }
