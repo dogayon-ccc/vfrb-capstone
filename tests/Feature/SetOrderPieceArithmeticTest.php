@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\User;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
 use Tests\Support\FixtureActors;
@@ -111,5 +112,20 @@ class SetOrderPieceArithmeticTest extends TestCase
         $this->assertStringContainsString('Total (100 sets)', $html);
         $this->assertMatchesRegularExpression('/Total pieces<\/td><td class="num"[^>]*>200 pcs/', $html);
         $this->assertStringNotContainsString('Down payment paid', $html);
+    }
+
+    public function test_reports_count_physical_pieces_for_set_and_plain_orders(): void
+    {
+        Cache::forget('admin_reports_index');
+        DB::table('orders')->where('order_id', '>', 0)->update(['status' => 'cancelled']);
+        $this->packedSetOrder(); // 100 sets = 200 pieces, status for_delivery
+        DB::table('orders')->insert(['user_id' => 5, 'garment_type' => 'Polo Shirt', 'color' => 'Navy', 'quantity_ordered' => 30, 'order_type' => 'direct', 'status' => 'for_delivery', 'qc_required' => 0, 'created_at' => now(), 'updated_at' => now()]);
+
+        $r = $this->getJson('/api/admin/reports')->assertOk();
+        $direct = collect($r->json('order_type_breakdown'))->firstWhere('order_type', 'direct');
+        $this->assertSame(230, (int) $direct['total_pieces']);
+        $expected = DB::table('orders')->where('created_at', '>=', now()->subMonths(6))->pluck('order_id')->sum(fn ($o) => \App\Services\ProductionStageService::physicalPieces((int) $o));
+        $this->assertSame($expected, (int) collect($r->json('order_trends'))->sum('pieces'));
+        Cache::forget('admin_reports_index');
     }
 }

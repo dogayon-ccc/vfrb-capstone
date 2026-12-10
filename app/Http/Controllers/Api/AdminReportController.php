@@ -38,6 +38,7 @@ use Illuminate\Support\Facades\Cache;
 
 class AdminReportController extends Controller
 {
+    // Report "pieces" are physical garment pieces: per-piece size rows when an order has them (a set of N sets is 2N), else quantity_ordered.
     // ── GET /api/admin/reports ────────────────────────────────────────────────
     public function index()
     {
@@ -46,7 +47,7 @@ class AdminReportController extends Controller
 
             // ── Order status counts + pipeline: one query (each Supabase round trip ~130 ms) ──
             $pipelineRaw = DB::table('orders')
-                ->selectRaw('status, COUNT(*) as count, SUM(quantity_ordered) as total_pieces')
+                ->selectRaw('status, COUNT(*) as count, SUM(COALESCE(NULLIF((SELECT SUM(m.qty) FROM measurements m WHERE m.order_id = orders.order_id AND m.piece IS NOT NULL), 0), orders.quantity_ordered)) as total_pieces')
                 ->groupBy('status')
                 ->get();
             $statusCounts = $pipelineRaw->pluck('count', 'status')->map(fn ($c) => (int) $c)->toArray();
@@ -86,7 +87,7 @@ class AdminReportController extends Controller
                     " . Sql::monthLabel('created_at') . " as month,
                     " . Sql::monthKey('created_at') . "  as sort_key,
                     COUNT(*) as orders,
-                    SUM(quantity_ordered) as pieces,
+                    SUM(COALESCE(NULLIF((SELECT SUM(m.qty) FROM measurements m WHERE m.order_id = orders.order_id AND m.piece IS NOT NULL), 0), orders.quantity_ordered)) as pieces,
                     SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END) as completed
                 ")
                 ->where('created_at', '>=', now()->subMonths(6))
@@ -102,7 +103,7 @@ class AdminReportController extends Controller
 
             // ── Order type breakdown ──────────────────────────────────────────
             $typeBreakdown = DB::table('orders')
-                ->selectRaw('order_type, COUNT(*) as count, SUM(quantity_ordered) as total_pieces')
+                ->selectRaw('order_type, COUNT(*) as count, SUM(COALESCE(NULLIF((SELECT SUM(m.qty) FROM measurements m WHERE m.order_id = orders.order_id AND m.piece IS NOT NULL), 0), orders.quantity_ordered)) as total_pieces')
                 ->whereNotIn('status', ['cancelled'])
                 ->groupBy('order_type')
                 ->get();
