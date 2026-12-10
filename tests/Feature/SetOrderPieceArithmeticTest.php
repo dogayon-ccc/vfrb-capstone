@@ -75,6 +75,52 @@ class SetOrderPieceArithmeticTest extends TestCase
         $this->assertSame(100, (int) DB::table('orders')->where('order_id', $id)->value('quantity_ordered'));
     }
 
+    public function test_several_partial_deliveries_accumulate_and_only_the_last_one_closes_the_order(): void
+    {
+        [$id, $t] = $this->packedSetOrder();
+        $url = "/api/admin/delivery/{$t}/status";
+
+        $this->patchJson($url, ['delivery_status' => 'delivered', 'delivered_qty' => 60])->assertOk();
+        $this->patchJson($url, ['delivery_status' => 'delivered', 'delivered_qty' => 70])->assertOk();
+        $this->assertSame(130, (int) DB::table('delivery_tracking')->where('tracking_id', $t)->value('delivered_qty'));
+        $this->assertSame('for_delivery', DB::table('orders')->where('order_id', $id)->value('status'));
+        $this->assertSame(0, DB::table('invoices')->where('order_id', $id)->count());
+
+        $this->patchJson($url, ['delivery_status' => 'delivered', 'delivered_qty' => 70])->assertOk();
+        $this->assertSame(200, (int) DB::table('delivery_tracking')->where('tracking_id', $t)->value('delivered_qty'));
+        $this->assertSame('completed', DB::table('orders')->where('order_id', $id)->value('status'));
+    }
+
+    public function test_delivering_more_than_is_left_is_refused_and_delivered_qty_never_exceeds_the_pieces(): void
+    {
+        [$id, $t] = $this->packedSetOrder();
+        $url = "/api/admin/delivery/{$t}/status";
+
+        $this->patchJson($url, ['delivery_status' => 'delivered', 'delivered_qty' => 150])->assertOk();
+        $this->patchJson($url, ['delivery_status' => 'delivered', 'delivered_qty' => 51])->assertStatus(422);
+        $this->patchJson($url, ['delivery_status' => 'delivered', 'delivered_qty' => 0])->assertStatus(422);
+        $this->assertSame(150, (int) DB::table('delivery_tracking')->where('tracking_id', $t)->value('delivered_qty'));
+        $this->assertSame('for_delivery', DB::table('orders')->where('order_id', $id)->value('status'));
+    }
+
+    public function test_a_repeated_idempotency_key_does_not_count_a_partial_delivery_twice(): void
+    {
+        [$id, $t] = $this->packedSetOrder();
+        $url = "/api/admin/delivery/{$t}/status";
+        $body = ['delivery_status' => 'delivered', 'delivered_qty' => 100, 'idempotency_key' => 'click-1'];
+
+        $first = $this->patchJson($url, $body)->assertOk()->json();
+        $second = $this->patchJson($url, $body)->assertOk()->json();
+
+        $this->assertSame($first, $second);
+        $this->assertSame(100, (int) DB::table('delivery_tracking')->where('tracking_id', $t)->value('delivered_qty'));
+        $this->assertSame('for_delivery', DB::table('orders')->where('order_id', $id)->value('status'));
+        $this->assertSame(0, DB::table('invoices')->where('order_id', $id)->count());
+
+        $this->patchJson($url, array_merge($body, ['idempotency_key' => 'click-2']))->assertOk();
+        $this->assertSame('completed', DB::table('orders')->where('order_id', $id)->value('status'));
+    }
+
     public function test_a_plain_garment_order_still_closes_when_its_quantity_is_delivered(): void
     {
         $id = DB::table('orders')->insertGetId([

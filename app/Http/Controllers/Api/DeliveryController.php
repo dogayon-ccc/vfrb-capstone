@@ -150,11 +150,28 @@ class DeliveryController extends Controller
             'actual_delivery_date' => 'nullable|date',
             'delivery_address' => 'nullable|string|max:500',
             'notes' => 'nullable|string|max:1000',
+            'idempotency_key' => 'nullable|string|max:64',
         ]);
+
+        // A retry or double click that repeats the same key gets the first answer back and records nothing twice.
+        $idemKey = $request->filled('idempotency_key') ? "vfrb:delivery:idem:{$id}:".$request->input('idempotency_key') : null;
+        if ($idemKey && ($seen = Cache::get($idemKey))) {
+            return response()->json($seen['body'], $seen['status']);
+        }
 
         // One request per delivery at a time, so a double click cannot notify, audit or count twice.
         try {
-            return Cache::lock("vfrb:delivery:{$id}", 30)->block(5, fn () => $this->applyStatus($request, $id));
+            return Cache::lock("vfrb:delivery:{$id}", 30)->block(5, function () use ($request, $id, $idemKey) {
+                if ($idemKey && ($seen = Cache::get($idemKey))) {
+                    return response()->json($seen['body'], $seen['status']);
+                }
+                $response = $this->applyStatus($request, $id);
+                if ($idemKey && $response->getStatusCode() < 300) {
+                    Cache::put($idemKey, ['status' => $response->getStatusCode(), 'body' => $response->getData(true)], now()->addMinutes(10));
+                }
+
+                return $response;
+            });
         } catch (\Illuminate\Contracts\Cache\LockTimeoutException) {
             return response()->json(['message' => 'This delivery is being updated. Try again in a moment.'], 409);
         }
