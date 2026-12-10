@@ -57,8 +57,14 @@ class DeliveryController extends Controller
             $query->where('delivery_tracking.delivery_status', $status);
         }
 
+        // physical_pieces is the count delivered_qty is measured against (a set of N sets is 2N pieces); quantity_ordered stays the billed unit.
         return response()->json(
             $query->orderByDesc('delivery_tracking.created_at')->paginate($perPage)
+                ->through(function ($r) {
+                    $r->physical_pieces = ProductionStageService::physicalPieces((int) $r->order_id);
+
+                    return $r;
+                })
         );
     }
 
@@ -82,6 +88,7 @@ class DeliveryController extends Controller
         if (! $row) {
             return response()->json(['message' => 'Delivery record not found.'], 404);
         }
+        $row->physical_pieces = ProductionStageService::physicalPieces((int) $row->order_id);
 
         return response()->json($row);
     }
@@ -176,7 +183,7 @@ class DeliveryController extends Controller
             if ($row->delivery_status === 'delivered') {
                 return response()->json(['message' => "Order #{$row->order_id} is already delivered."], 422);
             }
-            $ordered = (int) DB::table('orders')->where('order_id', $row->order_id)->value('quantity_ordered');
+            $ordered = ProductionStageService::physicalPieces((int) $row->order_id);
             $packed = (int) DB::table('daily_output_logs')->where('order_id', $row->order_id)->where('stage', 'packing')->sum('total_output');
             $already = (int) ($row->delivered_qty ?? 0);
             $available = max(0, $packed - $already);
@@ -261,16 +268,17 @@ class DeliveryController extends Controller
                 return;
             }
 
-            // Fully delivered: each row's delivered_qty becomes its order's quantity.
-            $deliveredQty = DB::raw('(SELECT quantity_ordered FROM orders WHERE orders.order_id = delivery_tracking.order_id)');
-            DB::table('delivery_tracking')->where('tracking_id', $id)->update(['delivered_qty' => $deliveredQty]);
-            DB::table('delivery_tracking')->whereIn('tracking_id', $setRows->pluck('tracking_id'))->update([
-                'delivery_status' => 'delivered',
-                'delivered_qty' => $deliveredQty,
-                'actual_delivery_date' => $update['actual_delivery_date'],
-                'updated_by' => $update['updated_by'],
-                'updated_at' => now(),
-            ]);
+            // Fully delivered: each row's delivered_qty becomes its order's physical piece count (a set of N sets is 2N pieces).
+            DB::table('delivery_tracking')->where('tracking_id', $id)->update(['delivered_qty' => ProductionStageService::physicalPieces((int) $row->order_id)]);
+            foreach ($setRows as $sibling) {
+                DB::table('delivery_tracking')->where('tracking_id', $sibling->tracking_id)->update([
+                    'delivery_status' => 'delivered',
+                    'delivered_qty' => ProductionStageService::physicalPieces((int) $sibling->order_id),
+                    'actual_delivery_date' => $update['actual_delivery_date'],
+                    'updated_by' => $update['updated_by'],
+                    'updated_at' => now(),
+                ]);
+            }
 
             // Notify customer and close each delivered order (the set's other pieces included).
             foreach ([(int) $row->order_id, ...$setRows->pluck('order_id')->map(fn ($v) => (int) $v)] as $orderId) {
@@ -421,7 +429,7 @@ class DeliveryController extends Controller
         if (! $row || ! ($row->delivery_status === 'in_transit' || ($row->delivery_method === 'pickup' && $row->delivery_status === 'preparing'))) {
             return;
         }
-        $remaining = (int) DB::table('orders')->where('order_id', $orderId)->value('quantity_ordered') - (int) $row->delivered_qty;
+        $remaining = ProductionStageService::physicalPieces($orderId) - (int) $row->delivered_qty;
         $this->updateStatus(new Request(['delivery_status' => 'delivered', 'delivered_qty' => max(1, $remaining)]), (int) $row->tracking_id);
     }
 

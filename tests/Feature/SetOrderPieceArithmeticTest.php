@@ -1,0 +1,100 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\User;
+use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Facades\DB;
+use Laravel\Sanctum\Sanctum;
+use Tests\Support\FixtureActors;
+use Tests\TestCase;
+
+// A set order is billed in sets but produced and delivered in physical pieces: 100 sets = 200 pieces. Users: 1 = manager, 5 = customer.
+class SetOrderPieceArithmeticTest extends TestCase
+{
+    use DatabaseTransactions;
+    use FixtureActors;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->seedFixtureActors();
+        $this->assertTestDatabase();
+        Sanctum::actingAs(User::findOrFail(1), ['*']);
+    }
+
+    private function finishEveryStage(int $id, int $pieces): void
+    {
+        foreach (['pattern', 'cutting', 'segregation', 'sewing', 'qc', 'pressing', 'packing'] as $stage) {
+            DB::table('order_production_tracking')->insert(['order_id' => $id, 'stage' => $stage, 'qty_target' => $pieces, 'qty_completed' => $pieces, 'updated_by' => 4, 'created_at' => now(), 'updated_at' => now()]);
+            DB::table('daily_output_logs')->insert(['order_id' => $id, 'stage' => $stage, 'logged_by' => 4, 'qty_m' => $pieces, 'log_date' => now()->toDateString(), 'created_at' => now(), 'updated_at' => now()]);
+        }
+    }
+
+    /** One parent order of 100 sets (top M 100, bottom M 100) with all 200 pieces packed; returns [order_id, tracking_id]. */
+    private function packedSetOrder(): array
+    {
+        $id = DB::table('orders')->insertGetId([
+            'user_id' => 5, 'garment_type' => 'Blazer + Pantsuit Trousers', 'color' => 'Navy', 'quantity_ordered' => 100, 'order_type' => 'direct',
+            'status' => 'for_delivery', 'qc_required' => 0, 'agreed_total' => 50000, 'promised_date' => now()->addDays(14)->toDateString(),
+            'delivery_address' => 'Calamba, Laguna', 'created_at' => now(), 'updated_at' => now(),
+        ], 'order_id');
+        foreach (['top', 'bottom'] as $piece) {
+            DB::table('measurements')->insert(['user_id' => 5, 'order_id' => $id, 'type' => 'standard', 'size_label' => 'M', 'qty' => 100, 'piece' => $piece, 'created_at' => now(), 'updated_at' => now()]);
+        }
+        $this->finishEveryStage($id, 200);
+        $t = DB::table('delivery_tracking')->insertGetId([
+            'order_id' => $id, 'delivery_method' => 'vfrb_deliver', 'delivery_address' => 'Calamba, Laguna', 'delivery_status' => 'in_transit',
+            'updated_by' => 1, 'created_at' => now(), 'updated_at' => now(),
+        ], 'tracking_id');
+
+        return [$id, $t];
+    }
+
+    public function test_delivering_half_of_the_pieces_of_a_set_order_does_not_close_it(): void
+    {
+        [$id, $t] = $this->packedSetOrder();
+
+        $this->patchJson("/api/admin/delivery/{$t}/status", ['delivery_status' => 'delivered', 'delivered_qty' => 100])->assertOk();
+
+        $this->assertSame('for_delivery', DB::table('orders')->where('order_id', $id)->value('status'));
+        $this->assertSame(100, (int) DB::table('delivery_tracking')->where('tracking_id', $t)->value('delivered_qty'));
+        $this->assertSame(0, DB::table('invoices')->where('order_id', $id)->count());
+    }
+
+    public function test_delivering_all_200_pieces_closes_the_order_with_the_piece_count(): void
+    {
+        [$id, $t] = $this->packedSetOrder();
+
+        $this->patchJson("/api/admin/delivery/{$t}/status", ['delivery_status' => 'delivered', 'delivered_qty' => 100])->assertOk();
+        $this->patchJson("/api/admin/delivery/{$t}/status", ['delivery_status' => 'delivered', 'delivered_qty' => 100])->assertOk();
+
+        $this->assertSame('completed', DB::table('orders')->where('order_id', $id)->value('status'));
+        $this->assertSame(200, (int) DB::table('delivery_tracking')->where('tracking_id', $t)->value('delivered_qty'));
+        $this->assertSame(100, (int) DB::table('orders')->where('order_id', $id)->value('quantity_ordered'));
+    }
+
+    public function test_a_plain_garment_order_still_closes_when_its_quantity_is_delivered(): void
+    {
+        $id = DB::table('orders')->insertGetId([
+            'user_id' => 5, 'garment_type' => 'Polo Shirt', 'color' => 'Navy', 'quantity_ordered' => 100, 'order_type' => 'direct',
+            'status' => 'for_delivery', 'qc_required' => 0, 'agreed_total' => 50000, 'delivery_address' => 'Calamba, Laguna', 'created_at' => now(), 'updated_at' => now(),
+        ], 'order_id');
+        $this->finishEveryStage($id, 100);
+        $t = DB::table('delivery_tracking')->insertGetId(['order_id' => $id, 'delivery_method' => 'vfrb_deliver', 'delivery_address' => 'Calamba, Laguna', 'delivery_status' => 'in_transit', 'updated_by' => 1, 'created_at' => now(), 'updated_at' => now()], 'tracking_id');
+
+        $this->patchJson("/api/admin/delivery/{$t}/status", ['delivery_status' => 'delivered', 'delivered_qty' => 100])->assertOk();
+
+        $this->assertSame('completed', DB::table('orders')->where('order_id', $id)->value('status'));
+        $this->assertSame(100, (int) DB::table('delivery_tracking')->where('tracking_id', $t)->value('delivered_qty'));
+    }
+
+    public function test_delivery_payloads_carry_the_physical_piece_count_next_to_the_billed_quantity(): void
+    {
+        [$id, $t] = $this->packedSetOrder();
+
+        $this->getJson("/api/admin/delivery/{$t}")->assertOk()->assertJsonPath('quantity_ordered', 100)->assertJsonPath('physical_pieces', 200);
+        $row = collect($this->getJson('/api/admin/delivery?per_page=100')->assertOk()->json('data'))->firstWhere('order_id', $id);
+        $this->assertSame([100, 200], [$row['quantity_ordered'], $row['physical_pieces']]);
+    }
+}
