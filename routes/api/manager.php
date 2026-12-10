@@ -46,6 +46,7 @@ Route::middleware(['auth:sanctum', 'role:manager,owner', 'owner.readonly', 'auth
     // ── Order proposal: manager sets the promised date and total; payment is taken in full at delivery ──
     Route::get('/orders/{id}/suggested-date', [OrderProposalController::class, 'suggestedDate']);
     Route::post('/orders/{id}/propose', [OrderProposalController::class, 'propose']);
+    Route::get('/orders/{id}/quotations', [OrderProposalController::class, 'quotations']);
 
     // ── Billing actions (Oct 14 2026): amounts come only from orders.agreed_total and recorded payments ──
     Route::post('/orders/{id}/invoice', [BillingController::class, 'issue']);

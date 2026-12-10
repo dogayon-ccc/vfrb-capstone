@@ -44,6 +44,7 @@ Route::middleware(['auth:sanctum', 'role:customer', 'auth.throttle:customer,60']
     Route::get('/orders/{id}', [OrderController::class, 'customerShow']);
     Route::get('/orders/{id}/spec-sheet', [OrderController::class, 'customerSpecSheet']);
     // Proposal replies: accept confirms the order; decline needs a reason; message goes to the order thread.
+    Route::get('/orders/{id}/quotation', [OrderProposalController::class, 'customerQuotation']);
     Route::post('/orders/{id}/accept', [OrderProposalController::class, 'customerAcceptProposal']);
     Route::post('/orders/{id}/decline', [OrderProposalController::class, 'customerDeclineProposal']);
     Route::post('/orders/{id}/message', [OrderProposalController::class, 'customerProposalMessage']);

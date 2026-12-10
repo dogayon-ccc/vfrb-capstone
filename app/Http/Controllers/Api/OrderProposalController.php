@@ -12,6 +12,7 @@ use App\Notifications\PortalMailNotification;
 use App\Services\BillingService;
 use App\Services\MaterialShortageService;
 use App\Services\ProductionStageService;
+use App\Services\QuotationService;
 use App\Support\EmailNotify;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -55,11 +56,43 @@ class OrderProposalController extends Controller
         $request->validate([
             'promised_date' => 'nullable|date|after:today',
             'lead_days' => 'nullable|integer|min:1|max:365',
-            'total' => 'required|numeric|gt:0|max:99999999.99', // orders.agreed_total is decimal(10,2)
+            'total' => 'required_without:lines|nullable|numeric|gt:0|max:99999999.99', // orders.agreed_total is decimal(10,2)
             'proposal_note' => 'required|string|min:10|max:5000',
+            'billable_unit' => 'nullable|in:set,piece',
+            'lines' => 'nullable|array|min:1|max:30',
+            'lines.*.description' => 'required_with:lines|string|min:2|max:200',
+            'lines.*.unit' => 'nullable|in:set,piece',
+            'lines.*.qty' => 'required_with:lines|integer|min:1|max:100000',
+            'lines.*.unit_price' => 'required_with:lines|numeric|decimal:0,2|gt:0|max:99999999.99',
+            'discount_amount' => 'nullable|numeric|decimal:0,2|min:0|max:99999999.99',
+            'valid_until' => 'nullable|date|after:today',
         ], [
             'proposal_note.required' => 'Add a note for the customer: fabric availability, any cheaper or better alternative, and the reason for the date and total.',
         ]);
+
+        // Itemized quote: the server adds the typed lines; a typed total must agree. Without lines the manual total works as before.
+        $priced = null;
+        $totalAmount = $request->input('total');
+        if ($request->filled('lines')) {
+            $priced = QuotationService::price($request->input('lines'), $request->input('billable_unit', 'piece'), $request->input('discount_amount'));
+            if ($priced['discount'] > $priced['subtotal']) {
+                return response()->json(['message' => 'The discount cannot be larger than the subtotal.', 'errors' => ['discount_amount' => ['The discount cannot be larger than the subtotal.']]], 422);
+            }
+            if ($priced['total'] < 1 || $priced['total'] > 9999999999) {
+                return response()->json(['message' => 'The approved total must be above 0 and at most 99,999,999.99.', 'errors' => ['lines' => ['The approved total must be above 0 and at most 99,999,999.99.']]], 422);
+            }
+            if ($request->filled('total') && QuotationService::cents($request->input('total')) !== $priced['total']) {
+                $m = 'The total you typed does not match the lines: they add up to '.QuotationService::money($priced['total']).'.';
+
+                return response()->json(['message' => $m, 'errors' => ['total' => [$m]]], 422);
+            }
+            if ($err = QuotationService::reconcileError($priced, $id, (int) $order->quantity_ordered)) {
+                return response()->json(['message' => $err, 'errors' => ['lines' => [$err]]], 422);
+            }
+            $totalAmount = QuotationService::money($priced['total']);
+        } elseif ($request->filled('discount_amount') || $request->filled('billable_unit')) {
+            return response()->json(['message' => 'A discount or billable unit needs itemized lines.', 'errors' => ['lines' => ['Add the quotation lines.']]], 422);
+        }
 
         if ($blocked = $this->setBlock($order)) {
             return $blocked;
@@ -79,18 +112,19 @@ class OrderProposalController extends Controller
             return response()->json(['message' => $err, 'errors' => ['promised_date' => [$err]]], 422);
         }
 
-        $stale = DB::transaction(function () use ($id, $promised, $request) {
+        $stale = DB::transaction(function () use ($id, $promised, $request, $priced, $totalAmount) {
             $fresh = DB::table('orders')->where('order_id', $id)->lockForUpdate()->first();
             if (! $fresh || $fresh->status !== 'pending' || ($fresh->proposal_status ?? null) === 'accepted') {
                 return true;
             }
             DB::table('orders')->where('order_id', $id)->update([
                 'promised_date' => $promised,
-                'agreed_total' => $request->input('total'),
+                'agreed_total' => $totalAmount,
                 'proposal_note' => $request->input('proposal_note'),
                 'proposal_status' => 'pending',
                 'updated_at' => now(),
             ]);
+            QuotationService::record($id, $priced, QuotationService::cents($totalAmount), $request->input('proposal_note'), $promised, $request->input('valid_until'), Auth::id());
             AuditLog::record('order_proposal_sent', 'orders', $id);
 
             return false;
@@ -111,7 +145,42 @@ class OrderProposalController extends Controller
             report($e);
         }
 
-        return response()->json(['message' => "Proposal sent for order #{$id}.", 'order' => DB::table('orders')->where('order_id', $id)->first()]);
+        return response()->json(['message' => "Proposal sent for order #{$id}.", 'order' => DB::table('orders')->where('order_id', $id)->first(), 'quotation' => QuotationService::history($id)[0] ?? null]);
+    }
+
+    // ── GET /api/admin/orders/{id}/quotations ─────────────────────────────────
+    // Manager/owner: every revision with lines, newest first, plus how the order's billed quantity compares with its physical pieces.
+    public function quotations(int $id)
+    {
+        $order = DB::table('orders')->where('order_id', $id)->first(['order_id', 'quantity_ordered', 'agreed_total']);
+        if (! $order) {
+            return response()->json(['message' => 'Order not found.'], 404);
+        }
+
+        return response()->json([
+            'order_id' => $id,
+            'quantity_ordered' => (int) $order->quantity_ordered,
+            'physical_pieces' => ProductionStageService::physicalPieces($id),
+            'approved_total' => $order->agreed_total,
+            'quotations' => QuotationService::history($id),
+        ]);
+    }
+
+    // ── GET /api/customer/orders/{id}/quotation ───────────────────────────────
+    // The customer's own latest quotation with lines. Staff identities and internal notes stay out.
+    public function customerQuotation(int $id)
+    {
+        $order = DB::table('orders')->where('order_id', $id)->where('user_id', Auth::id())->first(['order_id']);
+        if (! $order) {
+            return response()->json(['message' => 'Order not found.'], 404);
+        }
+        $q = QuotationService::history($id)[0] ?? null;
+        if (! $q) {
+            return response()->json(['quotation' => null]);
+        }
+
+        return response()->json(['quotation' => collect($q)->only(['quotation_number', 'revision', 'status', 'billable_unit', 'subtotal', 'discount_amount', 'total', 'note', 'valid_until', 'promised_date', 'lines'])
+            ->put('lines', array_map(fn ($l) => collect($l)->only(['position', 'description', 'unit', 'qty', 'unit_price', 'line_total'])->all(), $q['lines']))->all()]);
     }
 
     // ── POST /api/customer/orders/{id}/accept ─────────────────────────────────
@@ -123,6 +192,10 @@ class OrderProposalController extends Controller
         }
         if ($blocked = $this->setBlock($order)) {
             return $blocked;
+        }
+        $open = DB::table('order_quotations')->where('order_id', $id)->where('status', 'sent')->first();
+        if ($open && $open->valid_until && substr((string) $open->valid_until, 0, 10) < now()->toDateString()) {
+            return response()->json(['message' => "Quotation {$open->quotation_number} expired on ".substr((string) $open->valid_until, 0, 10).'. Please message VFRB for a new proposal.'], 422);
         }
         // Confirmation happens now, so the 7-day rule is checked against today.
         if ($err = Order::promisedDateError($order->promised_date)) {
@@ -137,6 +210,7 @@ class OrderProposalController extends Controller
         if ($claimed !== 1) {
             return response()->json(['message' => "The proposal for order #{$id} changed or was already answered. Please review it again."], 422);
         }
+        QuotationService::respond($id, 'accepted');
         AuditLog::record('order_status_changed', 'orders', $id);
 
         $stockNote = app(MaterialShortageService::class)->summary($id);
@@ -170,6 +244,7 @@ class OrderProposalController extends Controller
         if ($claimed !== 1) {
             return response()->json(['message' => "The proposal for order #{$id} was already answered."], 422);
         }
+        QuotationService::respond($id, 'declined');
         AuditLog::record('order_proposal_declined', 'orders', $id);
 
         // Kept in the order's message thread so the customer and VFRB both see the reason.
