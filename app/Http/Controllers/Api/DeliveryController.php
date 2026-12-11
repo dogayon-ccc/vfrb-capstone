@@ -155,19 +155,20 @@ class DeliveryController extends Controller
 
         // A retry or double click that repeats the same key gets the first answer back and records nothing twice.
         $idemKey = $request->filled('idempotency_key') ? "vfrb:delivery:idem:{$id}:".$request->input('idempotency_key') : null;
+        $fingerprint = md5($request->input('delivery_status').'|'.(int) $request->input('delivered_qty'));
         if ($idemKey && ($seen = Cache::get($idemKey))) {
-            return response()->json($seen['body'], $seen['status']);
+            return $this->replay($seen, $fingerprint);
         }
 
         // One request per delivery at a time, so a double click cannot notify, audit or count twice.
         try {
-            return Cache::lock("vfrb:delivery:{$id}", 30)->block(5, function () use ($request, $id, $idemKey) {
+            return Cache::lock("vfrb:delivery:{$id}", 30)->block(5, function () use ($request, $id, $idemKey, $fingerprint) {
                 if ($idemKey && ($seen = Cache::get($idemKey))) {
-                    return response()->json($seen['body'], $seen['status']);
+                    return $this->replay($seen, $fingerprint);
                 }
                 $response = $this->applyStatus($request, $id);
                 if ($idemKey && $response->getStatusCode() < 300) {
-                    Cache::put($idemKey, ['status' => $response->getStatusCode(), 'body' => $response->getData(true)], now()->addMinutes(10));
+                    Cache::put($idemKey, ['status' => $response->getStatusCode(), 'body' => $response->getData(true), 'fingerprint' => $fingerprint], now()->addMinutes(10));
                 }
 
                 return $response;
@@ -175,6 +176,16 @@ class DeliveryController extends Controller
         } catch (\Illuminate\Contracts\Cache\LockTimeoutException) {
             return response()->json(['message' => 'This delivery is being updated. Try again in a moment.'], 409);
         }
+    }
+
+    // Same key + same request replays the first answer; the same key with a different status or quantity is a client bug.
+    private function replay(array $seen, string $fingerprint)
+    {
+        if (($seen['fingerprint'] ?? null) !== $fingerprint) {
+            return response()->json(['message' => 'This idempotency_key was already used for a different delivery request. Use a new key for a new delivery.'], 409);
+        }
+
+        return response()->json($seen['body'], $seen['status']);
     }
 
     private function applyStatus(Request $request, int $id)

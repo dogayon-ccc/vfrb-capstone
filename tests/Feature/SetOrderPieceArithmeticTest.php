@@ -121,6 +121,17 @@ class SetOrderPieceArithmeticTest extends TestCase
         $this->assertSame('completed', DB::table('orders')->where('order_id', $id)->value('status'));
     }
 
+    public function test_reusing_a_key_for_a_different_quantity_is_refused_not_replayed(): void
+    {
+        [$id, $t] = $this->packedSetOrder();
+        $url = "/api/admin/delivery/{$t}/status";
+
+        $this->patchJson($url, ['delivery_status' => 'delivered', 'delivered_qty' => 60, 'idempotency_key' => 'k1'])->assertOk();
+        $this->patchJson($url, ['delivery_status' => 'delivered', 'delivered_qty' => 70, 'idempotency_key' => 'k1'])->assertStatus(409);
+
+        $this->assertSame(60, (int) DB::table('delivery_tracking')->where('tracking_id', $t)->value('delivered_qty'));
+    }
+
     public function test_a_plain_garment_order_still_closes_when_its_quantity_is_delivered(): void
     {
         $id = DB::table('orders')->insertGetId([
